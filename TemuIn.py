@@ -1,6 +1,6 @@
 '''
 Author              : Kelompok 9
-Tanggal Pengerjaan  : 19 Oktober - 1 November 2026
+Tanggal Pengerjaan  : 19 Oktober - 2 November 2026
 
 PROGRAM TemuIn - PENCARIAN DAN PELAPORAN BARANG HILANG
 Deskripsi           : Simulasi sistem Lost And Found lingkungan ITB dengan fitur-fitur berupa pelaporan barang temuan, pencarian dan pengaduan
@@ -360,8 +360,8 @@ def pencarian_barang(nama_lengkap,nim,kontak):
             
             #Jika jawabannya tidak, user boleh pilih langkah berikutnya
             typing_effect('\nBarang ini bukan yang Anda cari.')
-            typing_effect('1. Lihat barang lainnya dalam kategori yang sama')
-            typing_effect('2. Cari kategori lain')
+            typing_effect('1. Lihat barang lainnya dalam keyword yang sama')
+            typing_effect('2. Cari keyword lain')
             typing_effect('3. Buat pengaduan barang hilang')
             typing_effect('0. Kembali ke menu utama')
 
