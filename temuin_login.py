@@ -8,6 +8,7 @@ import time
 from types import SimpleNamespace
 
 import pygame
+from PIL import Image
 
 pygame.init()
 pygame.display.set_caption("TemuIn - Login Menu")
@@ -232,17 +233,33 @@ def buat_logo(fnt, warna):
 # ----------------------------------------------------------------------------
 # LATAR BELAKANG & BAYANGAN
 # ----------------------------------------------------------------------------
+
 def muat_foto():
     folder = os.path.dirname(os.path.abspath(__file__))
+
     for nama in KANDIDAT_GAMBAR:
         for dasar in (folder, os.getcwd()):
             path = os.path.join(dasar, nama)
+
             if os.path.isfile(path):
                 try:
-                    return pygame.image.load(path).convert()
-                except pygame.error:
+                    with Image.open(path) as image:
+                        image = image.convert("RGBA")
+
+                        foto = pygame.image.frombytes(
+                            image.tobytes(),
+                            image.size,
+                            "RGBA"
+                        )
+
+                    return foto.convert()
+
+                except Exception as e:
+                    print(f"Gagal memuat foto {path}: {e}")
                     continue
+
     return None
+
 
 
 def buat_gradasi(lebar, tinggi):
