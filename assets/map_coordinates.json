@@ -1,0 +1,203 @@
+{
+  "canvas": {
+    "width": 1800,
+    "height": 960
+  },
+  "coordinate_system": "pixels, origin top-left; each marker is the centre of its building block",
+  "markers": {
+    "A": {
+      "name": "GKU 1 + Sekretariat Ditsama",
+      "x": 944,
+      "y": 541,
+      "note": "One physical location with two logical pickup options: GKU 1 and Sekretariat Ditsama.",
+      "pickup_options": [
+        {
+          "id": "gku1",
+          "name": "GKU 1",
+          "stored_by": "OB"
+        },
+        {
+          "id": "sekretariat_ditsama",
+          "name": "Sekretariat Ditsama",
+          "stored_by": "Ditsama"
+        }
+      ],
+      "hitbox": {
+        "shape": "rotated_rect",
+        "source": "campus_map.svg rect#building-A",
+        "width": 88.0,
+        "height": 102.0,
+        "rotation_deg": -25.0,
+        "polygon": [
+          [
+            882.57,
+            513.37
+          ],
+          [
+            962.32,
+            476.18
+          ],
+          [
+            1005.43,
+            568.63
+          ],
+          [
+            925.68,
+            605.82
+          ]
+        ]
+      }
+    },
+    "B": {
+      "name": "GKU 2",
+      "x": 841,
+      "y": 312,
+      "hitbox": {
+        "shape": "rotated_rect",
+        "source": "campus_map.svg rect#building-B",
+        "width": 90.0,
+        "height": 100.0,
+        "rotation_deg": -21.0,
+        "polygon": [
+          [
+            781.07,
+            281.45
+          ],
+          [
+            865.09,
+            249.19
+          ],
+          [
+            900.93,
+            342.55
+          ],
+          [
+            816.91,
+            374.81
+          ]
+        ]
+      }
+    },
+    "C": {
+      "name": "GKU 3",
+      "x": 1299,
+      "y": 782,
+      "hitbox": {
+        "shape": "rotated_rect",
+        "source": "campus_map.svg rect#building-C",
+        "width": 82.0,
+        "height": 90.0,
+        "rotation_deg": -26.0,
+        "polygon": [
+          [
+            1242.42,
+            759.53
+          ],
+          [
+            1316.12,
+            723.58
+          ],
+          [
+            1355.58,
+            804.47
+          ],
+          [
+            1281.88,
+            840.42
+          ]
+        ]
+      }
+    },
+    "D": {
+      "name": "Gedung Utama",
+      "x": 1087,
+      "y": 750,
+      "hitbox": {
+        "shape": "rotated_rect",
+        "source": "campus_map.svg rect#building-D",
+        "width": 164.0,
+        "height": 70.0,
+        "rotation_deg": -26.0,
+        "polygon": [
+          [
+            997.96,
+            754.49
+          ],
+          [
+            1145.36,
+            682.6
+          ],
+          [
+            1176.04,
+            745.51
+          ],
+          [
+            1028.64,
+            817.4
+          ]
+        ]
+      }
+    },
+    "E": {
+      "name": "Gedung A",
+      "x": 1316,
+      "y": 386,
+      "hitbox": {
+        "shape": "rotated_rect",
+        "source": "campus_map.svg rect#building-E",
+        "width": 104.0,
+        "height": 48.0,
+        "rotation_deg": -24.0,
+        "polygon": [
+          [
+            1258.73,
+            385.23
+          ],
+          [
+            1353.74,
+            342.92
+          ],
+          [
+            1373.27,
+            386.77
+          ],
+          [
+            1278.26,
+            429.08
+          ]
+        ]
+      }
+    },
+    "H": {
+      "name": "Gedung E",
+      "x": 1031,
+      "y": 450,
+      "hitbox": {
+        "shape": "rotated_rect",
+        "source": "campus_map.svg rect#building-H",
+        "width": 112.0,
+        "height": 42.0,
+        "rotation_deg": -25.0,
+        "polygon": [
+          [
+            971.37,
+            454.63
+          ],
+          [
+            1072.88,
+            407.3
+          ],
+          [
+            1090.63,
+            445.37
+          ],
+          [
+            989.12,
+            492.7
+          ]
+        ]
+      }
+    }
+  },
+  "hitbox_note": "hitbox = rectangle from campus_map.svg rotated by rotation_deg around the marker centre (SVG rotate, y axis down); polygon corners: top-left, top-right, bottom-right, bottom-left"
+}

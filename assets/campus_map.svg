@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="960" viewBox="0 0 1800 960">
+<rect id="background" width="1800" height="960" fill="#26346f"/>
+<g id="roads" fill="none" stroke="#f5de2e" stroke-width="18" stroke-linecap="round" stroke-linejoin="round">
+<path id="entrance" d="M175,0 C215,28 245,70 278,115"/>
+<path id="entrance_junction" d="M278,115 C305,145 305,172 288,190 L395,160 C350,152 310,135 278,115 Z"/>
+<path id="west_loop" d="M288,190 C265,206 238,214 210,228 C140,262 100,325 97,400 L96,480 C100,555 150,598 240,603 L895,617"/>
+<path id="north_road" d="M395,160 L720,172 L945,185 C995,188 1022,168 1062,144 C1102,118 1150,102 1210,100 C1262,100 1300,115 1350,131 L1450,165 C1495,182 1512,205 1535,240"/>
+<path id="central_road" d="M718,173 L895,617 L938,680 L1020,842 L1014,866"/>
+<path id="east_road" d="M1535,240 L1665,500 L1743,658"/>
+<path id="south_inner_road" d="M1020,842 L1135,778 L1215,737 L1420,630 L1475,592 L1665,500"/>
+<path id="south_outer_road" d="M1213,738 L1256,850 Q1262,862 1292,859 L1335,849 L1440,797 L1595,716 L1743,658"/>
+</g><g id="buildings" fill="#92c3dc">
+<rect id="building-A" x="900.0" y="490.0" width="88" height="102" transform="rotate(-25 944 541)"><title>A - GKU 1 + Sekretariat Ditsama</title></rect>
+<rect id="building-B" x="796.0" y="262.0" width="90" height="100" transform="rotate(-21 841 312)"><title>B - GKU 2</title></rect>
+<rect id="building-C" x="1258.0" y="737.0" width="82" height="90" transform="rotate(-26 1299 782)"><title>C - GKU 3</title></rect>
+<rect id="building-D" x="1005.0" y="715.0" width="164" height="70" transform="rotate(-26 1087 750)"><title>D - Gedung Utama</title></rect>
+<rect id="building-E" x="1264.0" y="362.0" width="104" height="48" transform="rotate(-24 1316 386)"><title>E - Gedung A</title></rect>
+<rect id="building-H" x="975.0" y="429.0" width="112" height="42" transform="rotate(-25 1031 450)"><title>H - Gedung E</title></rect>
+</g><g id="labels" fill="#ffffff" font-family="Arial, Helvetica, sans-serif" font-size="30" font-weight="bold">
+<text x="1018" y="532" text-anchor="start">A · GKU 1</text>
+<text x="1018" y="566" text-anchor="start">+ Sekretariat Ditsama</text>
+<text x="918" y="314" text-anchor="start">B · GKU 2</text>
+<text x="1305" y="912" text-anchor="middle">C · GKU 3</text>
+<text x="1070" y="912" text-anchor="middle">D · Gedung Utama</text>
+<text x="1388" y="392" text-anchor="start">E · Gedung A</text>
+<text x="1104" y="448" text-anchor="start">H · Gedung E</text>
+</g></svg>

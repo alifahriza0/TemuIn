@@ -584,88 +584,16 @@ def lihat_aduan():
     pindah_menu()
 
 def konfirmasi_status():
+    # Phase 4: penghapusan data dari konsol DINONAKTIFKAN.
+    # Versi lama menghapus baris CSV dan foto secara permanen hanya dengan
+    # mencocokkan NIM. Laporan selesai kini tidak pernah dihapus; status
+    # diubah lewat alur klaim & serah terima di aplikasi Pygame
+    # (python temuin_login.py -> Status Laporan) agar riwayat tetap ada.
     pindah_menu()
-    #Menentukan tipe data yang mau dikonfirmasi
     typing_effect('=== KONFIRMASI STATUS BARANG ATAU ADUAN ===')
-    typing_effect('1. Konfirmasi pelaporan barang temuan')
-    typing_effect('2. Konfirmasi pengaduan barang hilang')
-    typing_effect('0. Kembali ke menu utama')
-    while True:
-        jenis= input('Pilih menu: ')
-        try:
-            jenis = int(jenis)
-        except:
-            print("Pilihan invalid!")
-            continue
-
-        if jenis in [0, 1, 2]:
-            break
-        print('Pilihan tidak tersedia')
-
-    if jenis==0:
-        pindah_menu()
-        return
-    #Membaca csv sesuai data yangdipilih
-    file = 'pelaporan.csv' if jenis==1 else 'pengaduan.csv'
-    data = pd.read_csv(file, dtype=str).fillna('')
-    if data.empty:
-        print('Belum ada data yang bisa dikonfirmasi.')
-        pindah_menu()
-        return
-    #Menerima id barang atau aduan yang mau dikonfirmasi
-    while True:
-        id_dipilih = input('Masukkan ID data yang ingin dikonfirmasi (0 untuk kembali): ').strip()
-        if id_dipilih=='0':
-            pindah_menu()
-            return
-        #Mencari data dengan id yang sesuai
-        data_cocok = data[data['ID'].str.casefold()==id_dipilih.casefold()]
-        if not data_cocok.empty:
-            break
-        print('ID data tidak tersedia.')
-    nim_asli= data_cocok.iloc[0]['nim'].strip()
-    salah= True
-    #Tiga kali kesempatan input nim, percobaan=0, 1, 2
-    for percobaan in range(3):
-        nim_input = input('Masukkan NIM pelapor/pengadu: ').strip()
-        if nim_input==nim_asli:
-            salah=False
-            break
-        else:
-            sisa= 2-percobaan
-        if sisa > 0:
-            print(f'NIM tidak cocok. Kesempatan tersisa: {sisa}')
-    #Jika kesempatan user habis, maka akan dialihkan ke menu utama
-    if salah:
-        typing_effect('Batas percobaan telah tercapai.')
-        pindah_menu()
-        return
-    #Menampilkan detail barang yang dipilih
-    while True:
-        if jenis == 1:
-            detail_barang(data_cocok.iloc[0], "pelaporan")
-        else:
-            detail_barang(data_cocok.iloc[0], "pengaduan")
-        yakin = input('Apakah Anda yakin ingin menghapus data ini? (ya/tidak): ').strip().casefold()
-        if yakin in ('ya', 'tidak'):
-            break
-        typing_effect("Masukkan 'ya' atau 'tidak'.")
-    #Jika user tidak yakin, dialihkan ke menu utama
-    if yakin == 'tidak':
-        typing_effect('Penghapusan dibatalkan.')
-        pindah_menu()
-        return
-    #jika user yakin, gambar dan path di csv akan dihapus
-    else:
-        #Menghapus gambar dari folder yang sesuai data
-        folder_gambar = "gambar_pelaporan" if file == 'pelaporan.csv' else "gambar_pengaduan"
-        path_hapus = os.path.join(folder_gambar, data_cocok.iloc[0]['path_gambar'])
-        #Menghapus satu baris saja lalu langsung simpan ke csv
-        os.remove(path_hapus)
-        data= data.drop(data_cocok.index[0]) #ini masih menghapus 
-        data.to_csv(file, index=False) #Menyimpan csv tanpa penambahan indeks
-        typing_effect('Status berhasil dikonfirmasi dan data berhasil dihapus.')
-        pindah_menu()
+    typing_effect('Fitur hapus data dari konsol sudah dinonaktifkan demi keamanan data.')
+    typing_effect('Gunakan aplikasi TemuIn (python temuin_login.py) > Status Laporan.')
+    pindah_menu()
 
 bersihkan_layar()
 typing_effect("Selamat Datang di TemuIn!")

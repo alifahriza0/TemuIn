@@ -1,14 +1,38 @@
-import hashlib
-import hmac
-import json
 import math
 import os
+import queue
 import sys
+import threading
 import time
 from types import SimpleNamespace
 
 import pygame
 from PIL import Image
+
+from temuin_auth import (
+    PESAN_OTP_UMUM,
+    PESAN_PEMULIHAN,
+    EmailBelumTerverifikasi,
+    KesalahanAuth,
+    LayananAuth,
+    PemulihanTidakTersedia,
+    SesiTidakValid,
+    ValidasiGagal,
+)
+from temuin_email import (
+    EmailGagalTerkirim,
+    EmailTidakTerkonfigurasi,
+    KesalahanEmail,
+    konfigurasi_smtp_lengkap,
+)
+from temuin_otp import (
+    TUJUAN_VERIFIKASI_EMAIL,
+    BatasKirimTercapai,
+    CooldownAktif,
+    KesalahanOTP,
+    PenyimpananOTP,
+)
+from temuin_validation import MIN_PASSWORD, normalisasi_email
 
 pygame.init()
 pygame.display.set_caption("TemuIn - Login Menu")
@@ -52,103 +76,52 @@ INSTRUKSI = "Silakan masuk atau daftar akun untuk melanjutkan."
 NAMA_FONT = "segoeui,arial,helvetica,dejavusans,freesans"
 PIN_MARGIN = 2
 
-FILE_AKUN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "akun.json")
-MIN_PASSWORD = 6
-MAKS_SALAH = 3
-LAMA_KUNCI = 30  # detik
-SALAH_IDENTITAS = "NIM atau kontak tidak cocok."
-NIM_BELUM_ADA = "NIM belum ada! Ingin buat akun? Klik di sini."
+FOLDER_APP = os.path.dirname(os.path.abspath(__file__))
+FILE_AKUN = os.path.join(FOLDER_APP, "akun.json")
+FILE_OTP = os.path.join(FOLDER_APP, "runtime", "otp.json")
+FILE_SECURITY = os.path.join(FOLDER_APP, "runtime", "security_state.json")
+
+_LAYANAN_AUTH = None
+_LAYANAN_KTM = None
 
 
-# ----------------------------------------------------------------------------
-# DATA AKUN (password disimpan sebagai hash, bukan teks asli)
-# ----------------------------------------------------------------------------
-def muat_akun():
-    # File rusak sengaja dibiarkan error agar tidak tertimpa data kosong.
-    if not os.path.exists(FILE_AKUN):
-        return {}
-    with open(FILE_AKUN, encoding="utf-8") as f:
-        return json.load(f)
+def layanan_auth() -> LayananAuth:
+    """Membuat layanan autentikasi sekali saja (lazy)."""
+    global _LAYANAN_AUTH
+    if _LAYANAN_AUTH is None:
+        _LAYANAN_AUTH = LayananAuth(
+            FILE_AKUN,
+            PenyimpananOTP(FILE_OTP),
+            path_security=FILE_SECURITY,
+        )
+    return _LAYANAN_AUTH
 
 
-def hash_password(password, salt):
-    return hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 600_000).hex()
+def layanan_ktm():
+    """Layanan KTM berbagi data akun dan sesi dengan layanan_auth()."""
+    global _LAYANAN_KTM
+    if _LAYANAN_KTM is None:
+        from temuin_ktm import LayananKTM
+
+        _LAYANAN_KTM = LayananKTM(layanan_auth())
+    return _LAYANAN_KTM
 
 
-def cek_password_baru(password, konfirmasi):
-    if len(password) < MIN_PASSWORD:
-        return f"Password minimal {MIN_PASSWORD} karakter."
-    if password != konfirmasi:
-        return "Konfirmasi password tidak sama."
-    return None
+_LAYANAN_KLAIM = None
 
 
-def simpan_password(akun, nim, password):
-    salt = os.urandom(16).hex()
-    akun[nim].update(salt=salt, hash=hash_password(password, salt))
-    sementara = FILE_AKUN + ".tmp"
-    with open(sementara, "w", encoding="utf-8") as f:
-        json.dump(akun, f, indent=2)
-    os.replace(sementara, FILE_AKUN)
+def layanan_klaim():
+    """Layanan klaim & transaksi (Phase 4), berbagi akun/sesi dengan layanan_auth()."""
+    global _LAYANAN_KLAIM
+    if _LAYANAN_KLAIM is None:
+        from temuin_klaim import LayananKlaim
+
+        _LAYANAN_KLAIM = LayananKlaim(layanan_auth(), layanan_ktm())
+    return _LAYANAN_KLAIM
 
 
-def daftar_akun(nama, nim, kontak, password, konfirmasi):
-    """Mengembalikan pesan error, atau None kalau berhasil."""
-    if not (nama and nim and kontak and password and konfirmasi):
-        return "Harap isi semua kolom."
-    if not nim.isdigit():
-        return "NIM hanya boleh berisi angka."
-    error = cek_password_baru(password, konfirmasi)
-    if error:
-        return error
-    akun = muat_akun()
-    if nim in akun:
-        return "NIM sudah terdaftar. Silakan masuk."
-    akun[nim] = {"nama": nama, "kontak": kontak}
-    simpan_password(akun, nim, password)
-    return None
-
-
-def reset_password(nim, kontak, password, konfirmasi):
-    """Mengembalikan pesan error, atau None kalau berhasil."""
-    if not (nim and kontak and password and konfirmasi):
-        return "Harap isi semua kolom."
-    error = cek_password_baru(password, konfirmasi)
-    if error:
-        return error
-    akun = muat_akun()
-    if nim not in akun or akun[nim]["kontak"] != kontak:
-        return SALAH_IDENTITAS
-    simpan_password(akun, nim, password)
-    return None
-
-
-def cek_login(nim, password):
-    """Mengembalikan data akun kalau cocok, selain itu None."""
-    data = muat_akun().get(nim)
-    if data and hmac.compare_digest(data["hash"], hash_password(password, data["salt"])):
-        return data
-    return None
-
-
-# ----------------------------------------------------------------------------
-# BATAS PERCOBAAN
-# shortcut: hitungan hilang kalau aplikasi ditutup, simpan ke file/server bila perlu lebih aman
-# ----------------------------------------------------------------------------
-def sisa_kunci(percobaan, kini):
-    return max(0, math.ceil(percobaan["sampai"] - kini))
-
-
-def catat_gagal(percobaan, kini, pesan):
-    percobaan["gagal"] += 1
-    if percobaan["gagal"] >= MAKS_SALAH:
-        percobaan.update(gagal=0, sampai=kini + LAMA_KUNCI)
-        return pesan_kunci(LAMA_KUNCI)
-    return f"{pesan} Sisa percobaan: {MAKS_SALAH - percobaan['gagal']}."
-
-
-def pesan_kunci(sisa):
-    return f"PERINGATAN: {MAKS_SALAH} kali salah! Coba lagi dalam {sisa} detik."
+def _email_siap() -> bool:
+    return konfigurasi_smtp_lengkap()
 
 
 # ----------------------------------------------------------------------------
@@ -390,12 +363,17 @@ def susun(lebar, tinggi, layar_penuh, foto, halaman, inputs):
     y_lupa = y - g(14)  # tepat di bawah kolom password
     if masuk:
         y += f_status.get_linesize()
+    ada_resend = halaman in ("otp_register", "otp_lupa", "verifikasi_email")
+    y_resend = None
+    if ada_resend:
+        y_resend = y
+        y += f_status.get_linesize() + g(8)
     y_btn = y
     y += t_btn + g(10)
     y_link = y
     y += f_status.get_linesize() + g(6)
     y_status = y
-    y += f_status.get_linesize() * 2 + pad
+    y += f_status.get_linesize() * 3 + pad
     kartu_h = y
 
     kartu_x = lebar - margin_x - kartu_w
@@ -411,8 +389,11 @@ def susun(lebar, tinggi, layar_penuh, foto, halaman, inputs):
     lebar_dalam = kartu_w - 2 * pad
     judul_kartu, sub_kartu = {
         "login": ("Sign in", "Masuk dengan NIM dan password Anda"),
-        "register": ("Register", "Buat akun baru TemuIn"),
-        "lupa": ("Lupa Password", "Verifikasi NIM dan kontak terdaftar"),
+        "register": ("Register", "Buat akun baru dengan email terverifikasi"),
+        "lupa": ("Lupa Password", "Kode dikirim ke email terverifikasi"),
+        "otp_register": ("Verifikasi Email", "Masukkan kode 6 digit dari email"),
+        "otp_lupa": ("Reset Password", "Masukkan kode dan password baru"),
+        "verifikasi_email": ("Verifikasi Email", "Lengkapi email akun Anda"),
     }[halaman]
     statis.blit(f_judul.render(judul_kartu, True, BIRU_ITB), (x_dalam, kartu_y + y_judul))
     statis.blit(f_sub.render(sub_kartu, True, ABU_TEKS), (x_dalam, kartu_y + y_sub))
@@ -427,6 +408,9 @@ def susun(lebar, tinggi, layar_penuh, foto, halaman, inputs):
         "login": ("Belum punya akun? ", "Silakan register!"),
         "register": ("Sudah punya akun? ", "Masuk di sini"),
         "lupa": ("Sudah ingat? ", "Masuk di sini"),
+        "otp_register": ("Sudah verifikasi? ", "Masuk di sini"),
+        "otp_lupa": ("Sudah ingat? ", "Masuk di sini"),
+        "verifikasi_email": ("Ingin keluar? ", "Batalkan dan masuk"),
     }[halaman]
     lebar_tanya = f_status.size(tanya)[0]
     lebar_ajakan, tinggi_ajakan = f_status.size(ajakan)
@@ -438,6 +422,12 @@ def susun(lebar, tinggi, layar_penuh, foto, halaman, inputs):
     link_lupa.topright = (x_dalam + lebar_dalam, kartu_y + y_lupa)
     if not masuk:
         link_lupa.size = (0, 0)  # tidak bisa diklik di halaman lain
+
+    link_resend = pygame.Rect((0, 0), (0, 0))
+    if ada_resend:
+        link_resend = pygame.Rect(
+            x_dalam, kartu_y + y_resend, lebar_dalam, f_status.get_linesize()
+        )
 
     # Sisi kiri
     teks_x = margin_x
@@ -502,7 +492,7 @@ def susun(lebar, tinggi, layar_penuh, foto, halaman, inputs):
 
     return SimpleNamespace(
         s=s, statis=statis, btn=btn, f_btn=f_btn, f_status=f_status,
-        link=link, ajakan=ajakan, link_lupa=link_lupa,
+        link=link, ajakan=ajakan, link_lupa=link_lupa, link_resend=link_resend,
         status_pos=(x_dalam, kartu_y + y_status), status_w=lebar_dalam,
     )
 
@@ -510,35 +500,62 @@ def susun(lebar, tinggi, layar_penuh, foto, halaman, inputs):
 # ----------------------------------------------------------------------------
 # PROGRAM LOGIN
 # ----------------------------------------------------------------------------
+
 def main():
     layar = pygame.display.set_mode(UKURAN_JENDELA, pygame.RESIZABLE)
     foto = muat_foto()
 
     login_nim = InputBox("NIM", "Masukkan NIM (cth: 19626166)")
     login_pw = InputBox("Password", "Masukkan password", rahasia=True)
-    reg_nama = InputBox("Nama", "Masukkan Nama Lengkap")
+    reg_nama = InputBox("Nama Lengkap", "Masukkan nama lengkap")
     reg_nim = InputBox("NIM", "Masukkan NIM (cth: 19626166)")
-    reg_kontak = InputBox("Kontak", "No. HP / WhatsApp")
+    reg_email = InputBox("Email", "nama@contoh.com")
+    reg_kontak = InputBox("Kontak", "No. HP / WhatsApp (cth: 0812...)")
     reg_pw = InputBox("Password", f"Minimal {MIN_PASSWORD} karakter", rahasia=True)
     reg_konfirmasi = InputBox("Konfirmasi Password", "Ulangi password", rahasia=True)
     lupa_nim = InputBox("NIM", "Masukkan NIM terdaftar")
-    lupa_kontak = InputBox("Kontak", "Kontak saat register")
+    otp_reg_kode = InputBox("Kode OTP", "6 digit dari email")
+    otp_lupa_kode = InputBox("Kode OTP", "6 digit dari email")
     lupa_pw = InputBox("Password Baru", f"Minimal {MIN_PASSWORD} karakter", rahasia=True)
     lupa_konfirmasi = InputBox("Konfirmasi Password", "Ulangi password baru", rahasia=True)
-    percobaan = {"gagal": 0, "sampai": 0.0}
+    ver_email = InputBox("Email", "nama@contoh.com")
+    ver_kode = InputBox("Kode OTP", "6 digit dari email")
+
     form = {
-        "lupa": [lupa_nim, lupa_kontak, lupa_pw, lupa_konfirmasi],
         "login": [login_nim, login_pw],
-        "register": [reg_nama, reg_nim, reg_kontak, reg_pw, reg_konfirmasi],
+        "register": [reg_nama, reg_nim, reg_email, reg_kontak, reg_pw, reg_konfirmasi],
+        "lupa": [lupa_nim],
+        "otp_register": [otp_reg_kode],
+        "otp_lupa": [otp_lupa_kode, lupa_pw, lupa_konfirmasi],
+        "verifikasi_email": [ver_email, ver_kode],
     }
+
     halaman = "login"
     login_nim.active = True
-
     layar_penuh = False
     ukuran_jendela = UKURAN_JENDELA
     kunci_tata = None
     tata = None
     status = {"teks": "", "warna": BIRU_AKSEN}
+    antrean = queue.Queue()
+    sesi = {
+        "nim": "",
+        "nama": "",
+        "email": "",
+        "token": "",
+        "otp_aktif": False,
+        "cooldown_sampai": 0.0,
+        "sibuk": False,
+    }
+
+    JUDUL_HALAMAN = {
+        "login": "Login Menu",
+        "register": "Register",
+        "lupa": "Lupa Password",
+        "otp_register": "Verifikasi Email",
+        "otp_lupa": "Reset Password",
+        "verifikasi_email": "Verifikasi Email",
+    }
 
     def ganti_layar_penuh():
         nonlocal layar_penuh
@@ -551,6 +568,9 @@ def main():
     def pindah(tujuan, pesan="", warna=BIRU_AKSEN):
         nonlocal halaman, kunci_tata
         halaman = tujuan
+        if tujuan in ("login", "register", "lupa", "otp_register", "otp_lupa"):
+            # Token hanya diperlukan pada layar verifikasi email akun lama.
+            sesi["token"] = ""
         for daftar_box in form.values():
             for box in daftar_box:
                 box.text = ""
@@ -558,76 +578,394 @@ def main():
         form[tujuan][0].active = True
         status["teks"], status["warna"] = pesan, warna
         kunci_tata = None
-        judul = {"login": "Login Menu", "register": "Register", "lupa": "Lupa Password"}
-        pygame.display.set_caption("TemuIn - " + judul[tujuan])
+        pygame.display.set_caption("TemuIn - " + JUDUL_HALAMAN[tujuan])
 
     def tampilkan_error(pesan):
         status["teks"], status["warna"] = pesan, MERAH
 
+    def pesan_kesalahan(error):
+        if isinstance(error, EmailTidakTerkonfigurasi):
+            return str(error)
+        if isinstance(error, EmailGagalTerkirim):
+            return str(error)
+        if isinstance(error, (KesalahanAuth, KesalahanOTP, KesalahanEmail)):
+            return str(error)
+        return "Terjadi kesalahan. Silakan coba lagi."
+
+    def sisa_cooldown():
+        return max(0, int(math.ceil(sesi["cooldown_sampai"] - time.monotonic())))
+
+    def tandai_terkirim():
+        sesi["otp_aktif"] = True
+        sesi["cooldown_sampai"] = time.monotonic() + 60
+
+    def jalankan_latar(kerja, sukses, gagal):
+        if sesi["sibuk"]:
+            return
+        sesi["sibuk"] = True
+        status["teks"], status["warna"] = "Memproses, mohon tunggu...", BIRU_AKSEN
+
+        def target():
+            try:
+                hasil = kerja()
+            except Exception as error:  # dilaporkan ke thread utama
+                antrean.put((gagal, error))
+            else:
+                antrean.put((sukses, hasil))
+
+        threading.Thread(target=target, daemon=True).start()
+
+    def buka_aplikasi(akun):
+        from temuin_ktm_ui import jalankan_panel_admin, jalankan_unggah_ktm
+
+        token = sesi["token"]
+        if akun.role == "admin":
+            # Admin dibuat lewat bootstrap lokal; tidak melalui alur email/KTM.
+            jalankan_panel_admin(layar, layanan_ktm(), akun, token)
+            sesi["token"] = ""
+            pindah("login", "Anda telah keluar dari panel admin.")
+            return
+
+        try:
+            layanan_auth().pastikan_akses_utama(akun)
+        except EmailBelumTerverifikasi:
+            sesi["nim"], sesi["email"] = akun.nim, akun.email
+            sesi["otp_aktif"] = False
+            pindah(
+                "verifikasi_email",
+                "Verifikasi email diperlukan sebelum membuka menu utama.",
+                MERAH,
+            )
+            ver_email.text = akun.email
+            return
+
+        sesi["nama"], sesi["nim"] = akun.nama, akun.nim
+        from temuin_ktm import perlu_unggah_ktm
+
+        try:
+            data_ktm = layanan_ktm().info_ktm(akun.nim)
+        except (KesalahanAuth, OSError):
+            pindah("login", "Data akun tidak bisa dibaca. Silakan masuk kembali.", MERAH)
+            return
+        if data_ktm["sengketa"] or perlu_unggah_ktm(
+            {"role": akun.role, "verification_status": data_ktm["status"]}
+        ):
+            # KTM wajib diajukan setelah email terverifikasi.
+            if jalankan_unggah_ktm(layar, layanan_ktm(), akun, token) != "LANJUT":
+                sesi["token"] = ""
+                pindah("login", "Anda telah keluar dari sesi.")
+                return
+
+        from temuin_main import jalankan_main_menu
+
+        hasil = jalankan_main_menu(
+            layar, akun.nama, akun.nim, layar_penuh, sesi_token=token
+        )
+        if hasil == "LOGOUT":
+            sesi["token"] = ""
+            pindah("login", "Anda telah keluar dari sesi.")
+
     def proses_login():
         nim, password = login_nim.text.strip(), login_pw.text
+        sesi["token"] = ""
         if not (nim and password):
             tampilkan_error("Harap isi NIM dan password terlebih dahulu.")
             return
         try:
-            if nim not in muat_akun():  # bukan salah password, jadi tidak dihitung
-                tampilkan_error(NIM_BELUM_ADA)
-                return
-            data = cek_login(nim, password)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            tampilkan_error("Data akun (akun.json) tidak bisa dibaca.")
+            akun = layanan_auth().masuk(nim, password)
+        except KesalahanAuth as error:
+            tampilkan_error(str(error))
             return
-        if data is None:
-            tampilkan_error(catat_gagal(percobaan, time.monotonic(), "NIM atau password salah."))
+        except OSError:
+            tampilkan_error("Data akun/keamanan tidak bisa dibaca atau disimpan.")
             return
-        percobaan["gagal"] = 0
+
         login_pw.text = ""
-        # Pindah ke file terpisah temuin_main.py
-        from temuin_main import jalankan_main_menu
-        hasil = jalankan_main_menu(layar, data["nama"], nim, layar_penuh)
-        if hasil == "LOGOUT":
-            pindah("login", "Anda telah keluar dari sesi.")
+        sesi["nim"], sesi["nama"] = akun.nim, akun.nama
+        sesi["token"] = akun.sesi_token
+        if akun.role != "admin" and layanan_auth().perlu_verifikasi_email(akun):
+            sesi["email"] = akun.email
+            sesi["otp_aktif"] = False
+            pindah(
+                "verifikasi_email",
+                "Masuk berhasil. Verifikasi email untuk melanjutkan.",
+                BIRU_AKSEN,
+            )
+            ver_email.text = akun.email
+            return
+        buka_aplikasi(akun)
 
     def proses_register():
-        nim = reg_nim.text.strip()
-        try:
-            error = daftar_akun(reg_nama.text.strip(), nim, reg_kontak.text.strip(),
-                                reg_pw.text, reg_konfirmasi.text)
-        except (OSError, ValueError, TypeError):
-            error = "Gagal membaca/menyimpan akun.json."
-        if error:
-            tampilkan_error(error)
+        if sesi["sibuk"]:
             return
-        pindah("login", "Registrasi berhasil! Silakan masuk.", HIJAU)
+        if not _email_siap():
+            tampilkan_error(
+                "Layanan email belum dikonfigurasi. Hubungi pengelola sistem."
+            )
+            return
+
+        nama = reg_nama.text.strip()
+        nim = reg_nim.text.strip()
+        email = reg_email.text.strip()
+        kontak = reg_kontak.text.strip()
+        password, konfirmasi = reg_pw.text, reg_konfirmasi.text
+        sesi["nim"], sesi["email"] = nim, normalisasi_email(email)
+
+        def sukses(akun):
+            sesi["nama"] = akun.nama
+            sesi["email"] = akun.email
+            tandai_terkirim()
+            pindah(
+                "otp_register",
+                f"Kode dikirim ke {akun.email}. Berlaku 5 menit.",
+                HIJAU,
+            )
+
+        def gagal(error):
+            if isinstance(error, EmailGagalTerkirim):
+                # Pendaftaran sementara sudah tersimpan, akun permanen belum.
+                tandai_terkirim()
+                pindah(
+                    "otp_register",
+                    "Pendaftaran tersimpan sementara, tetapi email gagal "
+                    "dikirim. Klik Kirim ulang kode.",
+                    MERAH,
+                )
+            elif isinstance(error, (CooldownAktif, BatasKirimTercapai)):
+                # Pendaftaran sementara sudah tersimpan; kode belum terkirim.
+                tandai_terkirim()
+                pindah("otp_register", pesan_kesalahan(error), MERAH)
+            else:
+                tampilkan_error(pesan_kesalahan(error))
+
+        jalankan_latar(
+            lambda: layanan_auth().daftar_akun(
+                nama, nim, email, kontak, password, konfirmasi
+            ),
+            sukses,
+            gagal,
+        )
+
+    def proses_otp_register():
+        if sesi["sibuk"]:
+            return
+        kode = otp_reg_kode.text.strip()
+        if not kode:
+            tampilkan_error("Masukkan kode OTP dari email.")
+            return
+        try:
+            layanan_auth().verifikasi_registrasi(sesi["nim"], kode)
+        except (KesalahanOTP, KesalahanAuth) as error:
+            tampilkan_error(pesan_kesalahan(error))
+            return
+        except OSError:
+            tampilkan_error("Data verifikasi tidak bisa disimpan.")
+            return
+        nim = sesi["nim"]
+        pindah("login", "Email berhasil diverifikasi. Silakan masuk.", HIJAU)
         login_nim.text = nim
         login_nim.active, login_pw.active = False, True
 
     def proses_lupa():
-        nim = lupa_nim.text.strip()
-        try:
-            error = reset_password(nim, lupa_kontak.text.strip(),
-                                   lupa_pw.text, lupa_konfirmasi.text)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            error = "Gagal membaca/menyimpan akun.json."
-        if error == SALAH_IDENTITAS:
-            error = catat_gagal(percobaan, time.monotonic(), error)
-        if error:
-            tampilkan_error(error)
+        if sesi["sibuk"]:
             return
-        percobaan["gagal"] = 0
+        if not _email_siap():
+            tampilkan_error(
+                "Layanan email belum dikonfigurasi. Hubungi pengelola sistem."
+            )
+            return
+        nim = lupa_nim.text.strip()
+        if not nim:
+            tampilkan_error("Masukkan NIM terdaftar.")
+            return
+        sesi["nim"] = nim
+
+        def selesai(_hasil):
+            tandai_terkirim()
+            pindah("otp_lupa", PESAN_PEMULIHAN, BIRU_AKSEN)
+
+        def gagal(_error):
+            # Respons tetap generik agar tidak membocorkan keberadaan akun.
+            tandai_terkirim()
+            pindah("otp_lupa", PESAN_PEMULIHAN, BIRU_AKSEN)
+
+        jalankan_latar(lambda: layanan_auth().minta_pemulihan(nim), selesai, gagal)
+
+    def proses_otp_lupa():
+        if sesi["sibuk"]:
+            return
+        kode = otp_lupa_kode.text.strip()
+        if not kode:
+            tampilkan_error("Masukkan kode OTP dari email.")
+            return
+        try:
+            akun = layanan_auth().reset_password(
+                sesi["nim"], kode, lupa_pw.text, lupa_konfirmasi.text
+            )
+        except ValidasiGagal as error:
+            tampilkan_error(str(error))
+            return
+        except (KesalahanOTP, PemulihanTidakTersedia, KesalahanAuth):
+            tampilkan_error(PESAN_OTP_UMUM)
+            return
+        except OSError:
+            tampilkan_error("Data password tidak bisa disimpan.")
+            return
+
+        nim = akun.nim
         pindah("login", "Password berhasil diubah. Silakan masuk.", HIJAU)
         login_nim.text = nim
         login_nim.active, login_pw.active = False, True
 
+    def proses_verifikasi_email():
+        if sesi["sibuk"]:
+            return
+        nim = sesi["nim"]
+        token = sesi["token"]
+        if not token:
+            pindah(
+                "login",
+                "Sesi login berakhir. Silakan masuk kembali.",
+                MERAH,
+            )
+            return
+        if not sesi["otp_aktif"]:
+            if not _email_siap():
+                tampilkan_error(
+                    "Layanan email belum dikonfigurasi. "
+                    "Hubungi pengelola sistem."
+                )
+                return
+            email = ver_email.text.strip()
+            sesi["email"] = normalisasi_email(email)
+
+            def sukses(_hasil):
+                tandai_terkirim()
+                status["teks"], status["warna"] = (
+                    f"Kode dikirim ke {sesi['email']}. Berlaku 5 menit.",
+                    HIJAU,
+                )
+
+            def gagal(error):
+                if isinstance(error, SesiTidakValid):
+                    pindah("login", str(error), MERAH)
+                else:
+                    tampilkan_error(pesan_kesalahan(error))
+
+            jalankan_latar(
+                lambda: layanan_auth().kirim_otp_verifikasi_email(
+                    nim, email, token
+                ),
+                sukses,
+                gagal,
+            )
+            return
+
+        if normalisasi_email(ver_email.text) != sesi["email"]:
+            sesi["otp_aktif"] = False
+            tampilkan_error("Email berubah. Klik Kirim Kode untuk kode baru.")
+            return
+
+        kode = ver_kode.text.strip()
+        if not kode:
+            tampilkan_error("Masukkan kode OTP dari email.")
+            return
+        try:
+            akun = layanan_auth().verifikasi_email(
+                nim, kode, token, TUJUAN_VERIFIKASI_EMAIL
+            )
+        except SesiTidakValid as error:
+            pindah("login", str(error), MERAH)
+            return
+        except (KesalahanOTP, KesalahanAuth) as error:
+            tampilkan_error(pesan_kesalahan(error))
+            return
+        except OSError:
+            tampilkan_error("Data verifikasi tidak bisa disimpan.")
+            return
+        buka_aplikasi(akun)
+
+    def kirim_ulang():
+        if sesi["sibuk"]:
+            return
+        sisa = sisa_cooldown()
+        if sisa:
+            tampilkan_error(f"Tunggu {sisa} detik sebelum mengirim ulang.")
+            return
+        if not _email_siap():
+            tampilkan_error(
+                "Layanan email belum dikonfigurasi. Hubungi pengelola sistem."
+            )
+            return
+
+        if halaman == "otp_register":
+            kerja = lambda: layanan_auth().kirim_ulang_registrasi(sesi["nim"])
+            pesan = "Kode baru dikirim ke email terdaftar."
+        elif halaman == "otp_lupa":
+            kerja = lambda: layanan_auth().minta_pemulihan(sesi["nim"])
+            pesan = PESAN_PEMULIHAN
+        else:
+            if not sesi["otp_aktif"]:
+                proses_verifikasi_email()
+                return
+            token = sesi["token"]
+            if not token:
+                pindah(
+                    "login",
+                    "Sesi login berakhir. Silakan masuk kembali.",
+                    MERAH,
+                )
+                return
+            kerja = lambda: layanan_auth().kirim_ulang_verifikasi_email(
+                sesi["nim"], token
+            )
+            pesan = "Kode baru dikirim ke email terdaftar."
+
+        def sukses(_hasil):
+            tandai_terkirim()
+            status["teks"], status["warna"] = pesan, HIJAU
+
+        def gagal(error):
+            if isinstance(error, SesiTidakValid):
+                pindah("login", str(error), MERAH)
+                return
+            if isinstance(error, CooldownAktif):
+                sesi["cooldown_sampai"] = time.monotonic() + error.sisa
+            tampilkan_error(pesan_kesalahan(error))
+
+        jalankan_latar(kerja, sukses, gagal)
+
     def kirim():
-        sisa = sisa_kunci(percobaan, time.monotonic())
-        if sisa and halaman != "register":
-            return  # hitung mundur sudah tampil di layar
-        {"login": proses_login, "register": proses_register, "lupa": proses_lupa}[halaman]()
+        if sesi["sibuk"]:
+            return
+        aksi = {
+            "login": proses_login,
+            "register": proses_register,
+            "lupa": proses_lupa,
+            "otp_register": proses_otp_register,
+            "otp_lupa": proses_otp_lupa,
+            "verifikasi_email": proses_verifikasi_email,
+        }.get(halaman)
+        if aksi:
+            aksi()
+
+    def proses_antrean():
+        try:
+            while True:
+                penangan, hasil = antrean.get_nowait()
+                sesi["sibuk"] = False
+                try:
+                    penangan(hasil)
+                except Exception:
+                    tampilkan_error("Terjadi kesalahan. Silakan coba lagi.")
+        except queue.Empty:
+            pass
 
     while True:
         layar = pygame.display.get_surface()
         ukuran = layar.get_size()
+
+        proses_antrean()
 
         if not layar_penuh and (ukuran[0] < UKURAN_MINIMUM[0] or ukuran[1] < UKURAN_MINIMUM[1]):
             ukuran = (max(ukuran[0], UKURAN_MINIMUM[0]), max(ukuran[1], UKURAN_MINIMUM[1]))
@@ -654,6 +992,9 @@ def main():
                     ganti_layar_penuh()
                     continue
 
+            if sesi["sibuk"]:
+                continue  # jangan menerima input saat operasi latar berjalan
+
             inputs = form[halaman]
             for box in inputs:
                 box.handle_event(event)
@@ -674,14 +1015,8 @@ def main():
                     pindah("register" if halaman == "login" else "login")
                 elif tata.link_lupa.collidepoint(event.pos):
                     pindah("lupa")
-                elif (halaman == "login" and status["teks"] == NIM_BELUM_ADA
-                      and not sisa_kunci(percobaan, time.monotonic())
-                      and pygame.Rect(tata.status_pos,
-                                      (tata.status_w, 2 * tata.f_status.get_linesize())
-                                      ).collidepoint(event.pos)):
-                    nim = login_nim.text.strip()
-                    pindah("register")
-                    reg_nim.text = nim
+                elif tata.link_resend.collidepoint(event.pos):
+                    kirim_ulang()
 
             if kunci_tata is None:
                 break  # halaman berubah, susun ulang dulu
@@ -699,7 +1034,17 @@ def main():
         else:
             warna_btn = BIRU_HOVER if hover else BIRU_AKSEN
         pygame.draw.rect(layar, warna_btn, tata.btn, border_radius=int(12 * tata.s))
-        teks_btn = tata.f_btn.render({"login": "Masuk", "register": "Daftar", "lupa": "Ubah Password"}[halaman], True, PUTIH)
+        label_btn = {
+            "login": "Masuk",
+            "register": "Daftar",
+            "lupa": "Kirim Kode",
+            "otp_register": "Verifikasi",
+            "otp_lupa": "Ubah Password",
+            "verifikasi_email": "Verifikasi" if sesi["otp_aktif"] else "Kirim Kode",
+        }[halaman]
+        if sesi["sibuk"]:
+            label_btn = "Memproses..."
+        teks_btn = tata.f_btn.render(label_btn, True, PUTIH)
         layar.blit(teks_btn, (tata.btn.centerx - teks_btn.get_width() // 2,
                               tata.btn.centery - teks_btn.get_height() // 2))
 
@@ -713,17 +1058,29 @@ def main():
             layar.blit(tata.f_status.render("Lupa password?", True, warna_lupa),
                        tata.link_lupa.topleft)
 
-        # Hitung mundur diperbarui tiap frame selama terkunci
-        if percobaan["sampai"] and halaman != "register":
-            sisa = sisa_kunci(percobaan, time.monotonic())
-            if sisa:
-                status["teks"], status["warna"] = pesan_kunci(sisa), MERAH
-            else:
-                percobaan["sampai"] = 0.0
-                status["teks"], status["warna"] = "Silakan coba lagi.", BIRU_AKSEN
+        if tata.link_resend.width:
+            sisa = sisa_cooldown()
+            label_resend = (
+                f"Kirim ulang kode ({sisa}s)" if sisa else "Kirim ulang kode"
+            )
+            warna_resend = ABU_TEKS if sisa else BIRU_AKSEN
+            if tata.link_resend.collidepoint(mouse_pos) and not sisa:
+                warna_resend = BIRU_HOVER
+            layar.blit(
+                tata.f_status.render(label_resend, True, warna_resend),
+                tata.link_resend.topleft,
+            )
+            if not sisa:
+                pygame.draw.line(
+                    layar,
+                    warna_resend,
+                    (tata.link_resend.left, tata.link_resend.bottom - 1),
+                    (tata.link_resend.left + tata.f_status.size(label_resend)[0],
+                     tata.link_resend.bottom - 1),
+                )
 
         if status["teks"]:
-            baris = bungkus_teks(status["teks"], tata.f_status, tata.status_w)[:2]
+            baris = bungkus_teks(status["teks"], tata.f_status, tata.status_w)[:3]
             sx, sy = tata.status_pos
             for i, b in enumerate(baris):
                 b = potong_teks(b, tata.f_status, tata.status_w)

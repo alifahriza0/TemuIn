@@ -238,3 +238,104 @@ def catat_aktivitas(
         os.fsync(file.fileno())
 
     return isi
+
+
+# ----------------------------------------------------------------------
+# Phase 4: penulisan CSV yang mempertahankan kolom & transaksi multi-file
+# ----------------------------------------------------------------------
+def gabung_kolom(kolom_dasar: list[str], baris: list[dict[str, str]]) -> list[str]:
+    """Kolom lama tetap di urutannya; kolom baru dari baris ditambahkan di akhir."""
+    hasil = list(kolom_dasar)
+    for isi in baris:
+        for kunci in isi:
+            if kunci not in hasil and kunci is not None:
+                hasil.append(kunci)
+    return hasil
+
+
+def tulis_csv_pertahankan_kolom(
+    path: str, baris: list[dict[str, str]], kolom_bawaan: list[str]
+) -> str:
+    """Menulis CSV tanpa pernah membuang kolom yang sudah ada di file.
+
+    Urutan kolom: header file saat ini (atau ``kolom_bawaan`` bila file
+    belum ada), lalu kolom bawaan yang belum ada, lalu kolom tambahan yang
+    hanya muncul di data.
+    """
+    kolom = baca_kolom_csv(path) if os.path.isfile(path) else []
+    kolom = gabung_kolom(kolom, [{k: "" for k in kolom_bawaan}])
+    kolom = gabung_kolom(kolom, baris)
+    return tulis_csv_atomic(path, kolom, baris)
+
+
+class TransaksiBerkas:
+    """Transaksi sederhana untuk beberapa file sekaligus (write-ahead backup).
+
+    Cara kerja:
+    1. Sebelum menulis, setiap file disalin ke ``<file>.jurnal-bak`` lalu
+       daftar file dicatat di file jurnal.
+    2. Bila terjadi error di dalam blok ``with``, semua file dikembalikan
+       dari salinannya.
+    3. Bila program mati di tengah jalan, ``pulihkan_jurnal`` (dipanggil
+       saat aplikasi dibuka lagi) mengembalikan semua file ke keadaan awal.
+    4. Bila sukses, jurnal dihapus lebih dulu, baru salinannya.
+    """
+
+    def __init__(self, path_jurnal: str, paths: list[str]) -> None:
+        self.path_jurnal = path_jurnal
+        self.paths = [os.path.abspath(p) for p in paths]
+
+    def __enter__(self) -> "TransaksiBerkas":
+        pulihkan_jurnal(self.path_jurnal)
+        catatan = []
+        for path in self.paths:
+            ada = os.path.isfile(path)
+            if ada:
+                shutil.copy2(path, path + ".jurnal-bak")
+            catatan.append({"path": path, "ada": ada})
+        _tulis_jurnal(self.path_jurnal, {"versi": 1, "berkas": catatan})
+        return self
+
+    def __exit__(self, jenis, nilai, jejak) -> bool:
+        if jenis is not None:
+            pulihkan_jurnal(self.path_jurnal)
+            return False
+        os.remove(self.path_jurnal)
+        for path in self.paths:
+            try:
+                os.remove(path + ".jurnal-bak")
+            except OSError:
+                pass
+        return False
+
+
+def _tulis_jurnal(path: str, data: dict) -> None:
+    import json
+
+    pastikan_folder(path)
+    sementara = f"{path}.tmp-{uuid.uuid4().hex}"
+    with open(sementara, "w", encoding=ENCODING) as file:
+        json.dump(data, file)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(sementara, path)
+
+
+def pulihkan_jurnal(path_jurnal: str) -> bool:
+    """Mengembalikan file dari transaksi yang tidak selesai. True bila ada pemulihan."""
+    import json
+
+    if not os.path.isfile(path_jurnal):
+        return False
+    with open(path_jurnal, encoding=ENCODING) as file:
+        data = json.load(file)
+    for catatan in data.get("berkas", []):
+        path = catatan["path"]
+        cadangan = path + ".jurnal-bak"
+        if catatan.get("ada"):
+            if os.path.isfile(cadangan):
+                os.replace(cadangan, path)
+        elif os.path.isfile(path):
+            os.remove(path)  # file yang baru dibuat oleh transaksi gagal
+    os.remove(path_jurnal)
+    return True

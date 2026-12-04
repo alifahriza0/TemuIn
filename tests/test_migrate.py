@@ -36,7 +36,7 @@ class UjiMigrasi(unittest.TestCase):
         self.assertEqual(len(hasil), 2)
         self.assertEqual({item["status"] for item in hasil}, {"rencana"})
         for item in hasil:
-            self.assertEqual([kunci for kunci, _ in item["kolom_baru"]], ["schema_version"])
+            self.assertEqual([kunci for kunci, _ in item["kolom_baru"]], ["schema_version", "owner_account_id", "transaksi_id"])
         self.assertEqual(storage.hitung_sha256(self.temuan), isi_temuan)
         self.assertEqual(storage.hitung_sha256(self.aduan), isi_aduan)
         self.assertFalse(os.path.isfile(os.path.join(self.folder, "activity_log.csv")))
@@ -57,7 +57,7 @@ class UjiMigrasi(unittest.TestCase):
             (self.aduan, kolom_aduan, baris_aduan, checksum_aduan),
         ):
             kolom_baru, baris_baru = self._baris(path)
-            self.assertEqual(kolom_baru, kolom_lama + ["schema_version"])
+            self.assertEqual(kolom_baru, kolom_lama + ["schema_version", "owner_account_id", "transaksi_id"])
             self.assertEqual(len(baris_baru), len(baris_lama))
             for lama, baru in zip(baris_lama, baris_baru):
                 self.assertEqual(
@@ -132,7 +132,7 @@ class UjiMigrasi(unittest.TestCase):
 
         kolom_baru, baris_baru = self._baris(self.temuan)
         self.assertIn("catatan_legacy", kolom_baru)
-        self.assertEqual(kolom_baru[-1], "schema_version")
+        self.assertEqual(kolom_baru[-3:], ["schema_version", "owner_account_id", "transaksi_id"])
         self.assertTrue(all(isi["catatan_legacy"] == "nilai lama" for isi in baris_baru))
 
     def test_cli_bawaan_adalah_dry_run(self) -> None:

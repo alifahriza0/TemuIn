@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import temuin_storage as storage
 from tests import fixtures
@@ -124,6 +125,32 @@ class UjiPenyimpanan(unittest.TestCase):
     def test_file_tidak_ditemukan(self) -> None:
         with self.assertRaises(storage.KesalahanData):
             storage.baca_csv(os.path.join(self.folder, "tidak_ada.csv"))
+
+    def test_kegagalan_os_replace_mempertahankan_file_lama(self) -> None:
+        storage.tulis_csv_atomic(self.path, self.kolom, self.baris)
+        isi_awal = storage.hitung_sha256(self.path)
+
+        with mock.patch.object(
+            storage.os, "replace", side_effect=OSError("file terkunci")
+        ):
+            with self.assertRaises(OSError):
+                storage.tulis_csv_atomic(self.path, self.kolom, self.baris)
+
+        self.assertEqual(storage.hitung_sha256(self.path), isi_awal)
+        sisa_tmp = [nama for nama in os.listdir(self.folder) if ".tmp-" in nama]
+        self.assertEqual(sisa_tmp, [])
+
+    def test_kegagalan_backup_tidak_mengubah_file_asli(self) -> None:
+        storage.tulis_csv_atomic(self.path, self.kolom, self.baris)
+        isi_awal = storage.hitung_sha256(self.path)
+
+        with mock.patch.object(
+            storage.shutil, "copy2", side_effect=OSError("disk penuh")
+        ):
+            with self.assertRaises(OSError):
+                storage.buat_backup(self.path, "backups")
+
+        self.assertEqual(storage.hitung_sha256(self.path), isi_awal)
 
 
 if __name__ == "__main__":

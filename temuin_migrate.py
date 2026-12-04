@@ -7,11 +7,12 @@ Prinsip utama:
 - File asli dicadangkan sebelum ditulis.
 - Tanpa argumen --apply, skrip hanya melakukan dry-run.
 
-Catatan Phase 0:
-Penulis CSV lama di temuin_main.py masih memakai daftar kolom sendiri.
-Karena itu, jangan jalankan --apply pada data asli sampai penulis CSV
-di aplikasi utama memakai temuin_storage, agar kolom baru tidak hilang
-saat aplikasi lama menyimpan data.
+Catatan Phase 4:
+Penulis CSV di temuin_main.py dan temuin_klaim.py kini mempertahankan
+semua kolom (temuin_storage.tulis_csv_pertahankan_kolom). Kolom baru:
+owner_account_id (kosong = laporan lama tanpa pemilik pasti; TIDAK
+diisi otomatis dari NIM) dan transaksi_id. Uji dulu pada salinan data
+sintetis; --apply pada data asli adalah keputusan pemilik proyek.
 
 Contoh pemakaian:
     python temuin_migrate.py
@@ -46,7 +47,7 @@ SPESIFIKASI: dict[str, dict[str, object]] = {
             "path_gambar",
             "status",
         ],
-        "kolom_baru": [("schema_version", "1")],
+        "kolom_baru": [("schema_version", "1"), ("owner_account_id", ""), ("transaksi_id", "")],
     },
     "pengaduan.csv": {
         "kolom_wajib": [
@@ -62,7 +63,7 @@ SPESIFIKASI: dict[str, dict[str, object]] = {
             "path_gambar",
             "status",
         ],
-        "kolom_baru": [("schema_version", "1")],
+        "kolom_baru": [("schema_version", "1"), ("owner_account_id", ""), ("transaksi_id", "")],
     },
 }
 
