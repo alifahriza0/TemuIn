@@ -22,6 +22,7 @@ from temuin_login import (
     MERAH,
     PUTIH,
     TEKS_SUB,
+    TEKS_UTAMA,
     UKURAN_JENDELA,
     UKURAN_MINIMUM,
     bayangan_lembut,
@@ -41,12 +42,21 @@ JALAN_KUNING = (244, 206, 62)
 JALAN_TEPI = (186, 150, 32)
 AIR_SITU = (165, 222, 248)
 AIR_TEPI = (225, 245, 255)
-HIJAU_LAPANG = (52, 168, 102)
 GEDUNG_PUTIH = (244, 247, 252)
 GEDUNG_BAYANG = (12, 16, 58)
 KUNING_IKONIK = (245, 166, 35)
 HIJAU_MAKAN = (46, 184, 114)
 ABU_PARKIR = (195, 206, 224)
+
+# Legenda kampus. Warna legenda DAN warna di peta mengambil konstanta yang sama
+# (mis. Saraga memakai HIJAU_MAKAN karena termasuk "Olahraga"), jadi tidak bisa berbeda.
+JUDUL_LEGENDA = "LEGENDA KAMPUS ITB"
+ITEM_LEGENDA = [
+    (GEDUNG_PUTIH, "Gedung Kuliah & Fasilitas"),
+    (HIJAU_MAKAN, "Asrama, Kantin & Olahraga"),
+    (KUNING_IKONIK, "Pos Ditsama & Spot Ikonik"),
+    (AIR_SITU, "Situ 1 & Situ 2"),
+]
 
 # Warna marker data di atas peta
 WARNA_MARKER_TEMUAN = (60, 220, 120)   # segitiga = barang ditemukan
@@ -123,8 +133,8 @@ ZONA_PETA = [
         "id": "GKU 1",
         "nama": "GKU 1 (Gedung Kuliah Umum 1)",
         "kode": "GKU 1",
-        "pos": (0.48, 0.43),
-        "rect": (0.42, 0.39, 0.12, 0.08),
+        "pos": (0.53, 0.53),   # ditukar dengan GKU 2 (sebelumnya juga ditukar dengan Lab Terpadu)
+        "rect": (0.47, 0.49, 0.12, 0.08),
         "warna": GEDUNG_PUTIH,
         "kata_kunci": ["gku 1"],
     },
@@ -132,8 +142,8 @@ ZONA_PETA = [
         "id": "GKU 2",
         "nama": "GKU 2 & Kantin Al-Wasath",
         "kode": "GKU 2",
-        "pos": (0.53, 0.53),
-        "rect": (0.47, 0.49, 0.12, 0.08),
+        "pos": (0.62, 0.49),   # ditukar dengan GKU 1
+        "rect": (0.56, 0.44, 0.13, 0.10),
         "warna": GEDUNG_PUTIH,
         "kata_kunci": ["gku 2", "al-wasath", "kantin gku 2"],
     },
@@ -150,8 +160,8 @@ ZONA_PETA = [
         "id": "LAB TERPADU",
         "nama": "Lab Terpadu (K, L, H)",
         "kode": "LAB",
-        "pos": (0.62, 0.49),
-        "rect": (0.56, 0.44, 0.13, 0.10),
+        "pos": (0.48, 0.43),   # posisi lama GKU 1
+        "rect": (0.42, 0.39, 0.12, 0.08),
         "warna": GEDUNG_PUTIH,
         "kata_kunci": ["lab terpadu", "labtek", "mushola"],
     },
@@ -188,7 +198,7 @@ ZONA_PETA = [
         "kode": "24",
         "pos": (0.56, 0.87),
         "rect": (0.48, 0.81, 0.16, 0.11),
-        "warna": HIJAU_LAPANG,
+        "warna": HIJAU_MAKAN,
         "kata_kunci": ["saraga", "lapangan", "gor", "tennis"],
     },
 ]
@@ -637,6 +647,7 @@ def buat_kanvas_peta_infografis(w=1100, h=1240):
 
     px = lambda nx: int(nx * w)
     py = lambda ny: int(ny * h)
+    k = w / 1100  # skala teks & garis agar tetap proporsional bila ukuran kanvas diubah
 
     # 2. Batas kawasan kampus (kontur biru lebih terang)
     batas_kampus = [
@@ -669,9 +680,9 @@ def buat_kanvas_peta_infografis(w=1100, h=1240):
         [(px(0.76), py(0.073)), (px(0.72), py(0.16)), (px(0.63), py(0.24)), (px(0.62), py(0.35))],
         # Lingkar Barat menuju Masjid Al-Jabbar & GKU 3
         [(px(0.62), py(0.26)), (px(0.36), py(0.29)), (px(0.30), py(0.46)), (px(0.26), py(0.58)), (px(0.36), py(0.75))],
-        # Poros Tengah Kawasan Kuliah (GKU 1 - GKU 2 - Gedung A/E - Asrama)
+        # Poros Tengah Kawasan Kuliah (Lab Terpadu - GKU 1 - Gedung A/E - Asrama)
         [(px(0.62), py(0.35)), (px(0.54), py(0.45)), (px(0.50), py(0.58)), (px(0.45), py(0.72)), (px(0.48), py(0.84))],
-        # Cabang Lab Terpadu & Lingkar Timur Situ 1
+        # Cabang GKU 2 & Lingkar Timur Situ 1
         [(px(0.62), py(0.35)), (px(0.68), py(0.48)), (px(0.68), py(0.68)), (px(0.62), py(0.78)), (px(0.45), py(0.72))],
         # Penghubung GKU 3 ke GKU 2
         [(px(0.30), py(0.54)), (px(0.50), py(0.56)), (px(0.68), py(0.54))],
@@ -688,7 +699,7 @@ def buat_kanvas_peta_infografis(w=1100, h=1240):
     # 5. Lapangan Bola & Jogging Track Saraga (#24)
     saraga_rect = pygame.Rect(px(0.49), py(0.81), px(0.14), py(0.10))
     pygame.draw.rect(surf, (230, 245, 235), saraga_rect.inflate(8, 8), border_radius=14)
-    pygame.draw.rect(surf, HIJAU_LAPANG, saraga_rect, border_radius=10)
+    pygame.draw.rect(surf, HIJAU_MAKAN, saraga_rect, border_radius=10)  # = warna legenda (Olahraga)
     pygame.draw.rect(surf, PUTIH, saraga_rect.inflate(-14, -14), 2)
     pygame.draw.line(surf, PUTIH, (saraga_rect.centerx, saraga_rect.top + 7),
                      (saraga_rect.centerx, saraga_rect.bottom - 7), 2)
@@ -698,10 +709,10 @@ def buat_kanvas_peta_infografis(w=1100, h=1240):
         # (x, y, w, h, warna)
         (0.66, 0.12, 0.11, 0.06, GEDUNG_PUTIH),   # Gerbang / Rektorat
         (0.26, 0.19, 0.10, 0.07, GEDUNG_PUTIH),   # Masjid Al-Jabbar
-        (0.43, 0.39, 0.10, 0.06, GEDUNG_PUTIH),   # GKU 1
-        (0.48, 0.49, 0.10, 0.06, GEDUNG_PUTIH),   # GKU 2
+        (0.43, 0.39, 0.10, 0.06, GEDUNG_PUTIH),   # Lab Terpadu K, L, H (posisi lama GKU 1)
+        (0.48, 0.49, 0.10, 0.06, GEDUNG_PUTIH),   # GKU 1 (ditukar dengan GKU 2)
         (0.28, 0.51, 0.09, 0.09, GEDUNG_PUTIH),   # GKU 3 / Ged C & D
-        (0.57, 0.45, 0.10, 0.08, GEDUNG_PUTIH),   # Lab Terpadu K, L, H
+        (0.57, 0.45, 0.10, 0.08, GEDUNG_PUTIH),   # GKU 2 (ditukar dengan GKU 1)
         (0.49, 0.60, 0.12, 0.07, GEDUNG_PUTIH),   # Gedung A, E, F, FTI
         (0.42, 0.59, 0.06, 0.05, KUNING_IKONIK),  # Ditsama / Tempat JJ
         (0.38, 0.71, 0.15, 0.07, HIJAU_MAKAN),    # Area Asrama TB 1-5
@@ -713,50 +724,74 @@ def buat_kanvas_peta_infografis(w=1100, h=1240):
         pygame.draw.rect(surf, (18, 28, 72), r, 2, border_radius=8)
 
     # 7. Label teks peta & penanda nomor/kode infografis
-    f_jalan = font(18, True)
-    f_area = font(16, True)
-    f_badge = font(14, True)
+    # Kanvas ini diperkecil sekitar 0,6x saat ditampilkan di panel kiri, jadi font di sini
+    # dibuat ~1,5x lebih besar daripada sebelumnya agar hasil akhirnya tetap terbaca.
+    f_jalan = font(26 * k, True)
+    f_area = font(23 * k, True)
+    f_area_kecil = font(19 * k, True)
+    f_badge = font(21 * k, True)
 
-    surf.blit(f_jalan.render("JL. BANDUNG - PALIMANAN", True, PUTIH), (px(0.35), py(0.042)))
+    lbl_jalan = f_jalan.render("JL. BANDUNG - PALIMANAN", True, PUTIH)
+    surf.blit(lbl_jalan, (px(0.35), py(0.035) + (py(0.038) - lbl_jalan.get_height()) // 2))
     surf.blit(f_area.render("Situ 2", True, (25, 65, 120)), (px(0.59), py(0.14)))
     surf.blit(f_area.render("Situ 1", True, (25, 65, 120)), (px(0.76), py(0.54)))
-    surf.blit(f_area.render("Jogging Track Situ 1", True, (180, 215, 255)), (px(0.70), py(0.71)))
-    surf.blit(f_area.render("Saraga (24)", True, PUTIH), (px(0.51), py(0.85)))
+    surf.blit(f_area_kecil.render("Jogging Track Situ 1", True, (180, 215, 255)), (px(0.70), py(0.71)))
+    lbl_saraga = f_area.render("Saraga (24)", True, PUTIH)  # di bagian atas lapangan, di atas pill "24"
+    surf.blit(lbl_saraga, (saraga_rect.centerx - lbl_saraga.get_width() // 2, saraga_rect.top + int(18 * k)))
 
     for z in ZONA_PETA:
         cx, cy = px(z["pos"][0]), py(z["pos"][1])
         # Pill label gedung
         lbl = f_badge.render(z["kode"], True, HITAM)
-        pill = pygame.Rect(0, 0, lbl.get_width() + 18, lbl.get_height() + 8)
+        pill = pygame.Rect(0, 0, lbl.get_width() + int(22 * k), lbl.get_height() + int(10 * k))
         pill.center = (cx, cy)
-        pygame.draw.rect(surf, GEDUNG_BAYANG, pill.move(2, 3), border_radius=12)
-        pygame.draw.rect(surf, z["warna"], pill, border_radius=12)
-        pygame.draw.rect(surf, HITAM, pill, 2, border_radius=12)
+        rad_pill = int(14 * k)
+        pygame.draw.rect(surf, GEDUNG_BAYANG, pill.move(int(3 * k), int(4 * k)), border_radius=rad_pill)
+        pygame.draw.rect(surf, z["warna"], pill, border_radius=rad_pill)
+        pygame.draw.rect(surf, HITAM, pill, max(2, int(3 * k)), border_radius=rad_pill)
         surf.blit(lbl, (pill.centerx - lbl.get_width() // 2, pill.centery - lbl.get_height() // 2))
 
-    # 8. Legenda Infografis di pojok kiri bawah peta (sesuai brosur)
-    leg_rect = pygame.Rect(px(0.04), py(0.74), px(0.29), py(0.22))
-    leg_surf = pygame.Surface((leg_rect.w, leg_rect.h), pygame.SRCALPHA)
-    pygame.draw.rect(leg_surf, (14, 18, 68, 225), (0, 0, leg_rect.w, leg_rect.h), border_radius=14)
-    pygame.draw.rect(leg_surf, (95, 150, 240, 180), (0, 0, leg_rect.w, leg_rect.h), 2, border_radius=14)
-
-    f_leg_j = font(16, True)
-    f_leg = font(14)
-    leg_surf.blit(f_leg_j.render("LEGENDA KAMPUS ITB", True, PUTIH), (16, 12))
-    item_legenda = [
-        (GEDUNG_PUTIH, "Gedung Kuliah & Fasilitas"),
-        (HIJAU_MAKAN, "Asrama, Kantin & Olahraga"),
-        (KUNING_IKONIK, "Pos Ditsama & Spot Ikonik"),
-        (AIR_SITU, "Situ 1 & Situ 2"),
-    ]
-    for idx, (col, nama_leg) in enumerate(item_legenda):
-        ly = 44 + idx * 34
-        pygame.draw.circle(leg_surf, col, (24, ly + 8), 8)
-        pygame.draw.circle(leg_surf, HITAM, (24, ly + 8), 8, 1)
-        leg_surf.blit(f_leg.render(nama_leg, True, (228, 236, 252)), (42, ly))
-
-    surf.blit(leg_surf, leg_rect.topleft)
+    # 8. Legenda kampus TIDAK digambar di kanvas ini lagi: kanvas diperkecil saat tampil,
+    #    sehingga teks legenda ikut mengecil. Lihat buat_legenda_kampus() di bawah.
     return surf
+
+
+# ----------------------------------------------------------------------------
+# LEGENDA KAMPUS ITB (digambar langsung pada resolusi layar, di atas peta)
+# ----------------------------------------------------------------------------
+_CACHE_LEGENDA = {}
+
+
+def buat_legenda_kampus(s):
+    """Surface legenda untuk skala layar `s`. Ukurannya mengikuti jendela (bukan kanvas peta)."""
+    kunci = int(15 * s)  # dikuantisasi: hanya belasan varian cache saat jendela diubah ukurannya
+    if kunci not in _CACHE_LEGENDA:
+        sk = kunci / 15
+        g = lambda v: int(v * sk)
+        f_judul = font(17 * sk, True)
+        f_item = font(15 * sk)
+        pad = g(14)
+        r_dot = g(8)
+        x_teks = pad + 2 * r_dot + g(10)
+        h_baris = max(f_item.get_linesize() + g(6), g(28))
+        y_item = pad + f_judul.get_linesize() + g(10)
+        lebar = max(2 * pad + f_judul.size(JUDUL_LEGENDA)[0],
+                    x_teks + pad + max(f_item.size(nama)[0] for _, nama in ITEM_LEGENDA))
+        tinggi = y_item + len(ITEM_LEGENDA) * h_baris + g(10)
+
+        leg = pygame.Surface((lebar, tinggi), pygame.SRCALPHA)
+        pygame.draw.rect(leg, (*BIRU_ITB, 235), (0, 0, lebar, tinggi), border_radius=g(14))
+        pygame.draw.rect(leg, (*BIRU_MUDA, 200), (0, 0, lebar, tinggi), 2, border_radius=g(14))
+        leg.blit(f_judul.render(JUDUL_LEGENDA, True, PUTIH), (pad, pad))
+        for idx, (warna, nama) in enumerate(ITEM_LEGENDA):
+            y_baris = y_item + idx * h_baris
+            cy = y_baris + h_baris // 2
+            pygame.draw.circle(leg, warna, (pad + r_dot, cy), r_dot)
+            pygame.draw.circle(leg, HITAM, (pad + r_dot, cy), r_dot, 1)
+            leg.blit(f_item.render(nama, True, TEKS_UTAMA),
+                     (x_teks, cy - f_item.get_height() // 2))
+        _CACHE_LEGENDA[kunci] = leg
+    return _CACHE_LEGENDA[kunci]
 
 
 # ----------------------------------------------------------------------------
@@ -1065,6 +1100,13 @@ def jalankan_main_menu(layar, nama_user="Mahasiswa ITB", nim_user="19626166", la
         peta_final.blit(mask_peta, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
         layar.blit(peta_final, rect_peta.topleft)
 
+        # Legenda kampus (resolusi layar). Memudar saat peta diperbesar agar tidak menutupi zona fokus.
+        alpha_leg = int(255 * max(0.0, min(1.0, (1.35 - zoom_saat_ini) / 0.30)))
+        if alpha_leg > 0:
+            leg_surf = buat_legenda_kampus(s)
+            leg_surf.set_alpha(alpha_leg)
+            layar.blit(leg_surf, (rect_peta.x + g(14), rect_peta.bottom - g(14) - leg_surf.get_height()))
+
         # ---- Konversi posisi zona (koordinat peta) -> posisi layar saat ini ----
         def pos_layar_zona(z):
             zx_px = int(z["pos"][0] * mw)
@@ -1109,7 +1151,7 @@ def jalankan_main_menu(layar, nama_user="Mahasiswa ITB", nim_user="19626166", la
         r_leg = pygame.Rect(0, 0, g(200), g(30))
         r_leg.bottomright = (rect_peta.right - g(14), rect_peta.bottom - g(14))
         leg_bg = pygame.Surface(r_leg.size, pygame.SRCALPHA)
-        pygame.draw.rect(leg_bg, (14, 18, 68, 225), leg_bg.get_rect(), border_radius=g(10))
+        pygame.draw.rect(leg_bg, (*BIRU_ITB, 225), leg_bg.get_rect(), border_radius=g(10))
         layar.blit(leg_bg, r_leg.topleft)
         gambar_marker(layar, "temuan", r_leg.x + g(18), r_leg.centery, None, s, g(8))
         layar.blit(f_lg.render("Ditemukan", True, PUTIH), (r_leg.x + g(32), r_leg.centery - f_lg.get_height() // 2))
@@ -1130,7 +1172,7 @@ def jalankan_main_menu(layar, nama_user="Mahasiswa ITB", nim_user="19626166", la
             # Banner info lokasi di atas peta saat membesar
             banner_peta = pygame.Rect(rect_peta.x + g(16), rect_peta.y + g(16), rect_peta.w - g(32), g(44))
             b_surf = pygame.Surface((banner_peta.w, banner_peta.h), pygame.SRCALPHA)
-            pygame.draw.rect(b_surf, (16, 20, 74, 225), (0, 0, banner_peta.w, banner_peta.h), border_radius=g(12))
+            pygame.draw.rect(b_surf, (*BIRU_ITB, 225), (0, 0, banner_peta.w, banner_peta.h), border_radius=g(12))
             pygame.draw.rect(b_surf, BIRU_MUDA, (0, 0, banner_peta.w, banner_peta.h), 2, border_radius=g(12))
             layar.blit(b_surf, banner_peta.topleft)
 
@@ -1162,7 +1204,7 @@ def jalankan_main_menu(layar, nama_user="Mahasiswa ITB", nim_user="19626166", la
             hx, hy = pos_layar_zona(zona_hover)
             r_tt.midbottom = (hx, hy - g(44))
             r_tt.clamp_ip(rect_peta.inflate(-g(10), -g(10)))
-            pygame.draw.rect(layar, (16, 20, 74), r_tt, border_radius=g(8))
+            pygame.draw.rect(layar, BIRU_ITB, r_tt, border_radius=g(8))
             pygame.draw.rect(layar, BIRU_MUDA, r_tt, 2, border_radius=g(8))
             layar.blit(surf_tt, (r_tt.x + g(10), r_tt.centery - surf_tt.get_height() // 2))
 
