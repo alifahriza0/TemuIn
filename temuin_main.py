@@ -1,6 +1,7 @@
 import csv
 import math
 import os
+import shutil
 import sys
 import uuid
 from datetime import datetime
@@ -46,6 +47,11 @@ GEDUNG_BAYANG = (12, 16, 58)
 KUNING_IKONIK = (245, 166, 35)
 HIJAU_MAKAN = (46, 184, 114)
 ABU_PARKIR = (195, 206, 224)
+
+# Warna marker data di atas peta
+WARNA_MARKER_TEMUAN = (60, 220, 120)   # segitiga = barang ditemukan
+WARNA_MARKER_ADUAN = (255, 90, 90)     # lingkaran = barang dicari/hilang
+ORANYE_FILTER = (215, 130, 35)
 
 KATEGORI_LIST = [
     "Elektronik", "ATK", "Dompet", "Kartu",
@@ -187,6 +193,20 @@ ZONA_PETA = [
     },
 ]
 
+# Label singkat untuk chip filter (kode angka pada peta kurang jelas bagi pengguna)
+LABEL_CHIP = {
+    "GERBANG": "Gerbang",
+    "MASJID": "Masjid",
+    "GKU 1": "GKU 1",
+    "GKU 2": "GKU 2",
+    "GKU 3": "GKU 3",
+    "LAB TERPADU": "Lab Terpadu",
+    "GEDUNG A/E": "Gedung A/E",
+    "DITSAMA": "Ditsama",
+    "ASRAMA": "Asrama",
+    "SARAGA": "Saraga",
+}
+
 
 def deteksi_zona_dari_teks(teks_lokasi):
     t = (teks_lokasi or "").lower()
@@ -197,8 +217,109 @@ def deteksi_zona_dari_teks(teks_lokasi):
 
 
 # ----------------------------------------------------------------------------
+# HELPER DATA UNTUK PETA INTERAKTIF (marker, filter waktu, pencocokan)
+# ----------------------------------------------------------------------------
+def umur_hari(teks_waktu):
+    """Umur laporan dalam hari; None jika format waktu tidak dikenali."""
+    for fmt in ("%d/%m/%Y %H.%M", "%d/%m/%y %H.%M"):
+        try:
+            return (datetime.now() - datetime.strptime((teks_waktu or "").strip(), fmt)).days
+        except ValueError:
+            continue
+    return None
+
+
+def lolos_waktu(item, rentang_hari):
+    """rentang_hari 0 = semua waktu. Data dengan waktu tak terbaca tetap ditampilkan."""
+    if rentang_hari <= 0:
+        return True
+    u = umur_hari(item.get("waktu"))
+    return u is None or u <= rentang_hari
+
+
+def masih_aktif(item):
+    """Laporan yang sudah ditandai 'Dikembalikan' tidak lagi tampil di peta / browse."""
+    return item.get("status", "Aktif") != "Dikembalikan"
+
+
+def status_laporan(tipe, item, temuan_aktif):
+    """Label status + warna untuk halaman 'My reports & status'."""
+    if not masih_aktif(item):
+        return "Dikembalikan", HIJAU
+    if tipe == "Aduan":
+        z = deteksi_zona_dari_teks(item.get("lokasi", ""))
+        total, _ = hitung_kecocokan(item.get("kategori"), z, temuan_aktif, "loc_found")
+        if total:
+            return "Ada kecocokan", ORANYE_FILTER
+        return "Masih dicari", ABU_TEKS
+    return "Menunggu pemilik", BIRU_AKSEN
+
+
+def hitung_marker(daftar_temuan, daftar_aduan):
+    """Mengelompokkan item per zona -> {id_zona: [jumlah_temuan, jumlah_aduan]} (clustering)."""
+    hasil = {}
+    for it in daftar_temuan:
+        z = deteksi_zona_dari_teks(it.get("loc_found", ""))
+        if z:
+            hasil.setdefault(z["id"], [0, 0])[0] += 1
+    for it in daftar_aduan:
+        z = deteksi_zona_dari_teks(it.get("lokasi", ""))
+        if z:
+            hasil.setdefault(z["id"], [0, 0])[1] += 1
+    return hasil
+
+
+def hitung_kecocokan(kategori, zona, daftar, kunci_lokasi):
+    """Mengembalikan (jumlah sekategori, jumlah sekategori + zona yang sama)."""
+    total = sama = 0
+    for it in daftar:
+        if it.get("kategori") != kategori:
+            continue
+        total += 1
+        z_it = deteksi_zona_dari_teks(it.get(kunci_lokasi, ""))
+        if zona is not None and z_it is not None and z_it["id"] == zona["id"]:
+            sama += 1
+    return total, sama
+
+
+def gambar_marker(surface, bentuk, x, y, jumlah, s, r=None):
+    """Segitiga hijau = ditemukan, lingkaran merah = dicari. jumlah=None -> tanpa angka."""
+    r = r or max(8, int(11 * s))
+    if bentuk == "temuan":
+        pts = [(x, y - r), (x - r, y + int(r * 0.8)), (x + r, y + int(r * 0.8))]
+        pygame.draw.polygon(surface, WARNA_MARKER_TEMUAN, pts)
+        pygame.draw.polygon(surface, PUTIH, pts, 2)
+        ty = y + int(r * 0.2)
+        warna_teks = HITAM
+    else:
+        pygame.draw.circle(surface, WARNA_MARKER_ADUAN, (x, y), r)
+        pygame.draw.circle(surface, PUTIH, (x, y), r, 2)
+        ty = y
+        warna_teks = PUTIH
+    if jumlah is not None:
+        t = font(max(9, int(11 * s)), True).render(str(jumlah), True, warna_teks)
+        surface.blit(t, (x - t.get_width() // 2, ty - t.get_height() // 2))
+
+
+# ----------------------------------------------------------------------------
 # BACA / SIMPAN CSV (kompatibel dengan pelaporan.csv & pengaduan.csv asli)
 # ----------------------------------------------------------------------------
+def generate_id(list_data, mode):
+    """ID unik: huruf awal L (Pelaporan) / A (Pengaduan) + 5 karakter dari uuid1.
+    list_data boleh berupa list of dict (dipakai program ini) atau DataFrame pandas."""
+    prefix = "L" if mode == "Pelaporan" else "A"
+    if hasattr(list_data, "columns"):  # pandas DataFrame
+        sudah_ada = {str(x).upper() for x in list_data["ID"]}
+    else:
+        sudah_ada = {str(d.get("ID", "")).upper() for d in list_data}
+
+    id_baru = (prefix + str(uuid.uuid1())[0:5]).upper()
+    # Ulangi jika ID sudah ada di database
+    while id_baru in sudah_ada:
+        id_baru = (prefix + str(uuid.uuid1())[0:5]).upper()
+    return id_baru
+
+
 def muat_data_csv():
     folder = os.path.dirname(os.path.abspath(__file__))
     path_pelaporan = os.path.join(folder, "pelaporan.csv")
@@ -238,11 +359,11 @@ def simpan_data_csv(temuan, aduan):
 
     field_temuan = [
         "nama_lengkap", "nim", "kontak", "ID", "kategori",
-        "keyword", "deskripsi", "waktu", "loc_found", "loc_pick", "path_gambar",
+        "keyword", "deskripsi", "waktu", "loc_found", "loc_pick", "path_gambar", "status",
     ]
     field_aduan = [
         "nama_lengkap", "nim", "kontak", "ID", "kategori",
-        "keyword", "deskripsi", "waktu", "lokasi", "path_gambar",
+        "keyword", "deskripsi", "waktu", "lokasi", "path_gambar", "status",
     ]
     try:
         with open(path_pelaporan, mode="w", encoding="utf-8", newline="") as f:
@@ -255,6 +376,242 @@ def simpan_data_csv(temuan, aduan):
             writer.writerows(aduan)
     except Exception:
         pass
+
+
+# ----------------------------------------------------------------------------
+# GAMBAR: cari, muat (cache), skala, pilih file
+# ----------------------------------------------------------------------------
+EKSTENSI_GAMBAR = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp")
+_CACHE_ASLI = {}
+_CACHE_SKALA = {}
+
+
+# Foto disimpan di dua folder (di sebelah file program):
+#   gambar_pelaporan/foto_pelaporan_<ID>.<ext>   (ID diawali L)
+#   gambar_pengaduan/foto_pengaduan_<ID>.<ext>   (ID diawali A)
+# ID = 6 karakter terakhir pada nama file (sebelum ekstensi).
+FOLDER_GAMBAR = {"pelaporan": "gambar_pelaporan", "pengaduan": "gambar_pengaduan"}
+_INDEKS_GAMBAR = {}
+_WAKTU_INDEKS = {}
+
+
+def _folder_program():
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def indeks_gambar(jenis, ulang=False):
+    """Peta {ID: path file} dari isi folder gambar_<jenis>/ (dibangun sekali, di-cache)."""
+    if ulang or jenis not in _INDEKS_GAMBAR:
+        indeks = {}
+        folder = os.path.join(_folder_program(), FOLDER_GAMBAR[jenis])
+        if os.path.isdir(folder):
+            for nama in sorted(os.listdir(folder)):
+                base, ext = os.path.splitext(nama)
+                if ext.lower() in EKSTENSI_GAMBAR and len(base) >= 6:
+                    indeks[base[-6:].upper()] = os.path.join(folder, nama)
+        _INDEKS_GAMBAR[jenis] = indeks
+        _WAKTU_INDEKS[jenis] = pygame.time.get_ticks() / 1000.0
+    return _INDEKS_GAMBAR[jenis]
+
+
+def cari_path_gambar(nama):
+    """Mencari file dari nama/path (path penuh, folder program, atau kedua folder gambar)."""
+    if not nama or nama == "-":
+        return None
+    if os.path.isabs(nama) and os.path.isfile(nama):
+        return nama
+    folder = _folder_program()
+    kandidat = [os.path.join(folder, nama)] + [
+        os.path.join(folder, sub, nama) for sub in FOLDER_GAMBAR.values()]
+    for k in kandidat:
+        if os.path.isfile(k):
+            return k
+    return None
+
+
+def cari_gambar_item(item, tipe):
+    """Foto sebuah laporan/aduan: dari kolom path_gambar, jika tidak ada cari lewat ID di folder."""
+    jenis = "pelaporan" if tipe == "Temuan" else "pengaduan"
+    path = cari_path_gambar(item.get("path_gambar"))
+    if path:
+        return path
+    id_item = str(item.get("ID", "")).strip().upper()
+    if not id_item:
+        return None
+    indeks = indeks_gambar(jenis)
+    # file bisa ditambahkan dari luar saat program jalan: muat ulang indeks sesekali
+    if id_item not in indeks and pygame.time.get_ticks() / 1000.0 - _WAKTU_INDEKS.get(jenis, 0) > 3:
+        indeks = indeks_gambar(jenis, ulang=True)
+    return indeks.get(id_item)
+
+
+def muat_gambar(path):
+    """Memuat gambar dari path penuh (di-cache). Mengembalikan Surface atau None."""
+    if not path:
+        return None
+    if path in _CACHE_ASLI:
+        return _CACHE_ASLI[path]
+    surf = None
+    try:
+        surf = pygame.image.load(path).convert_alpha()
+        terbesar = max(surf.get_size())
+        if terbesar > 1400:  # batasi resolusi agar hemat memori
+            k = 1400 / terbesar
+            surf = pygame.transform.smoothscale(
+                surf, (max(1, int(surf.get_width() * k)), max(1, int(surf.get_height() * k))))
+    except Exception:
+        surf = None
+    _CACHE_ASLI[path] = surf
+    return surf
+
+
+def gambar_skala_fit(path, surf, w, h):
+    """Skala gambar agar muat di w x h dengan rasio asli (di-cache)."""
+    kunci = (path, w, h)
+    if kunci not in _CACHE_SKALA:
+        if len(_CACHE_SKALA) > 60:
+            _CACHE_SKALA.clear()
+        sw, sh = surf.get_size()
+        k = min(w / sw, h / sh)
+        _CACHE_SKALA[kunci] = pygame.transform.smoothscale(
+            surf, (max(1, int(sw * k)), max(1, int(sh * k))))
+    return _CACHE_SKALA[kunci]
+
+
+def gambar_ke_kotak(surface, path, box, s):
+    """Menggambar foto (fit) di dalam kotak. Return True jika foto berhasil ditampilkan."""
+    rad = int(12 * s)
+    pygame.draw.rect(surface, INPUT_BG, box, border_radius=rad)
+    surf = muat_gambar(path) if path else None
+    if surf is not None:
+        img = gambar_skala_fit(path, surf, max(10, box.w - 8), max(10, box.h - 8))
+        surface.blit(img, img.get_rect(center=box.center))
+    else:
+        t = font(max(9, int(12 * s))).render("Tidak ada foto", True, ABU_TEKS)
+        surface.blit(t, (box.centerx - t.get_width() // 2, box.centery - t.get_height() // 2))
+    pygame.draw.rect(surface, BIRU_AKSEN, box, 2, border_radius=rad)
+    return surf is not None
+
+
+def pilih_file_gambar():
+    """Dialog pilih file. Return (path, tersedia). path kosong = dibatalkan."""
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+    except Exception:
+        return None, False
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            root.attributes("-topmost", True)
+        except Exception:
+            pass
+        path = filedialog.askopenfilename(
+            title="Pilih foto barang",
+            filetypes=[("Gambar", "*.png *.jpg *.jpeg *.bmp *.gif *.webp"), ("Semua file", "*.*")],
+        )
+        root.destroy()
+        return (path or ""), True
+    except Exception:
+        return None, False
+
+
+def simpan_foto(path_sumber, new_id, jenis):
+    """Menyalin foto ke gambar_<jenis>/ dengan nama foto_<jenis>_<ID>.<ext>. Return nama file / None."""
+    try:
+        folder = os.path.join(_folder_program(), FOLDER_GAMBAR[jenis])
+        os.makedirs(folder, exist_ok=True)
+        ext = os.path.splitext(path_sumber)[1].lower() or ".jpg"
+        nama = f"foto_{jenis}_{new_id}{ext}"
+        shutil.copy2(path_sumber, os.path.join(folder, nama))
+        indeks_gambar(jenis, ulang=True)
+        return nama
+    except Exception:
+        return None
+
+
+# ----------------------------------------------------------------------------
+# WIDGET DROPDOWN (kotak pilihan + daftar yang bisa di-scroll)
+# ----------------------------------------------------------------------------
+class Dropdown:
+    def __init__(self, label, opsi):
+        self.label = label
+        self.opsi = list(opsi)
+        self.rect = pygame.Rect(0, 0, 0, 0)
+        self.rect_list = pygame.Rect(0, 0, 0, 0)
+        self.terbuka = False
+        self.scroll = 0
+        self.baris_h = 26
+        self.maks_baris = 6
+
+    def n_tampil(self):
+        return min(self.maks_baris, len(self.opsi))
+
+    def hitung_list(self, s, batas_kanan, lebar_min):
+        self.baris_h = max(18, int(26 * s))
+        lw = max(self.rect.w, int(lebar_min * s))
+        lx = min(self.rect.x, batas_kanan - lw)
+        self.rect_list = pygame.Rect(lx, self.rect.bottom + 2, lw, self.n_tampil() * self.baris_h + 8)
+        self.scroll = max(0, min(self.scroll, len(self.opsi) - self.n_tampil()))
+
+    def opsi_di(self, pos):
+        if not self.rect_list.collidepoint(pos):
+            return None
+        baris = (pos[1] - self.rect_list.y - 4) // self.baris_h
+        if baris < 0 or baris >= self.n_tampil():
+            return None
+        idx = baris + self.scroll
+        return idx if idx < len(self.opsi) else None
+
+    def gulir(self, dy):
+        maks = max(0, len(self.opsi) - self.n_tampil())
+        self.scroll = max(0, min(maks, self.scroll - dy))
+
+    def draw_kotak(self, surface, s, teks_terpilih):
+        f_lbl = font(13 * s, True)
+        f_in = font(14 * s)
+        surface.blit(f_lbl.render(self.label, True, HITAM), (self.rect.x, self.rect.y - int(19 * s)))
+        rad = int(8 * s)
+        pygame.draw.rect(surface, PUTIH if self.terbuka else INPUT_BG, self.rect, border_radius=rad)
+        pygame.draw.rect(surface, BIRU_AKSEN if self.terbuka else ABU_BORDER, self.rect, 2, border_radius=rad)
+        pad = int(10 * s)
+        teks = potong_teks(teks_terpilih, f_in, self.rect.w - 2 * pad - int(20 * s))
+        surface.blit(f_in.render(teks, True, HITAM), (self.rect.x + pad, self.rect.centery - f_in.get_height() // 2))
+        ax, ay, r = self.rect.right - int(16 * s), self.rect.centery, max(3, int(5 * s))
+        if self.terbuka:
+            pts = [(ax - r, ay + r // 2), (ax + r, ay + r // 2), (ax, ay - r // 2 - 1)]
+        else:
+            pts = [(ax - r, ay - r // 2), (ax + r, ay - r // 2), (ax, ay + r // 2 + 1)]
+        pygame.draw.polygon(surface, BIRU_AKSEN, pts)
+
+    def draw_list(self, surface, s, idx_terpilih, mouse_pos):
+        if not self.terbuka:
+            return
+        rad = int(8 * s)
+        pygame.draw.rect(surface, (196, 206, 226), self.rect_list.move(0, int(4 * s)), border_radius=rad)
+        pygame.draw.rect(surface, PUTIH, self.rect_list, border_radius=rad)
+        pygame.draw.rect(surface, BIRU_AKSEN, self.rect_list, 2, border_radius=rad)
+        f_op = font(13 * s)
+        for baris in range(self.n_tampil()):
+            idx = baris + self.scroll
+            r_row = pygame.Rect(self.rect_list.x + 4, self.rect_list.y + 4 + baris * self.baris_h,
+                                self.rect_list.w - 14, self.baris_h)
+            if idx == idx_terpilih:
+                pygame.draw.rect(surface, (214, 228, 252), r_row, border_radius=int(6 * s))
+            elif r_row.collidepoint(mouse_pos):
+                pygame.draw.rect(surface, (236, 243, 254), r_row, border_radius=int(6 * s))
+            teks = potong_teks(self.opsi[idx], f_op, r_row.w - int(16 * s))
+            surface.blit(f_op.render(teks, True, BIRU_ITB if idx == idx_terpilih else HITAM),
+                         (r_row.x + int(8 * s), r_row.centery - f_op.get_height() // 2))
+        if len(self.opsi) > self.n_tampil():  # scrollbar tipis
+            tinggi_track = self.rect_list.h - 8
+            tinggi_thumb = max(int(14 * s), int(tinggi_track * self.n_tampil() / len(self.opsi)))
+            maks = len(self.opsi) - self.n_tampil()
+            y_thumb = self.rect_list.y + 4 + int((tinggi_track - tinggi_thumb) * (self.scroll / maks))
+            pygame.draw.rect(surface, ABU_BORDER,
+                             (self.rect_list.right - int(8 * s), y_thumb, int(4 * s), tinggi_thumb),
+                             border_radius=int(2 * s))
 
 
 # ----------------------------------------------------------------------------
@@ -459,7 +816,7 @@ def jalankan_main_menu(layar, nama_user="Mahasiswa ITB", nim_user="19626166", la
     kanvas_peta = buat_kanvas_peta_infografis(1100, 1240)
 
     # State navigasi opsi kanan:
-    # "MENU", "LAPOR", "CARI", "ADUAN", "LIST_TEMUAN", "LIST_ADUAN", "KONFIRMASI"
+    # "MENU", "ADUAN", "LAPOR", "BROWSE", "SAYA"
     mode = "MENU"
 
     # State zoom peta: statis (1.0) di menu utama, membesar saat pencarian/lokasi aktif
@@ -471,6 +828,13 @@ def jalankan_main_menu(layar, nama_user="Mahasiswa ITB", nim_user="19626166", la
     # State filter & pilihan item
     kat_terpilih = "SEMUA"
     zona_filter = None
+    rentang_hari = 0          # 0 = semua waktu, 7 / 30 = batasi umur laporan
+    hasil_cocok = None        # info kecocokan setelah menyimpan laporan/aduan
+    browse_tab = "Temuan"     # tab di Browse: "Temuan" (found items) / "Aduan" (lost reports)
+    dd_kat = Dropdown("Kategori", KATEGORI_LIST)
+    dd_zona = Dropdown("Area Peta", [z["nama"] for z in ZONA_PETA])
+    foto_pending_path = None  # foto yang dipilih di form (belum disimpan)
+    foto_besar_path = None    # foto yang sedang diperbesar (lightbox)
     item_terpilih = None      # Item yang diklik untuk ditampilkan di kotak gambar bawah
     tipe_item_terpilih = ""   # "Temuan" atau "Aduan"
     scroll_idx = 0
@@ -507,12 +871,32 @@ def jalankan_main_menu(layar, nama_user="Mahasiswa ITB", nim_user="19626166", la
 
     def reset_ke_menu():
         nonlocal mode, zona_filter, scroll_idx, pesan_notif, target_fx, target_fy, target_zoom, zona_aktif
+        nonlocal kat_terpilih, rentang_hari, hasil_cocok, foto_pending_path
         mode = "MENU"
+        foto_pending_path = None
+        dd_kat.terbuka = False
+        dd_zona.terbuka = False
+        kat_terpilih = "SEMUA"
+        rentang_hari = 0
+        hasil_cocok = None
         zona_filter = None
         zona_aktif = None
         scroll_idx = 0
         pesan_notif = ""
         target_fx, target_fy, target_zoom = 0.5, 0.5, 1.0
+
+    def set_foto_pending(path):
+        nonlocal foto_pending_path, pesan_notif, warna_notif, hasil_cocok
+        if not path:
+            return
+        hasil_cocok = None
+        if not path.lower().endswith(EKSTENSI_GAMBAR) or muat_gambar(path) is None:
+            pesan_notif = "Gagal membuka gambar. Gunakan file PNG / JPG."
+            warna_notif = MERAH
+            return
+        foto_pending_path = path
+        pesan_notif = f"Foto dipilih: {os.path.basename(path)}"
+        warna_notif = HIJAU
 
     while True:
         dt = CLOCK.tick(60) / 1000.0
@@ -554,38 +938,59 @@ def jalankan_main_menu(layar, nama_user="Mahasiswa ITB", nim_user="19626166", la
 
         mouse_pos = pygame.mouse.get_pos()
 
-        # Siapkan daftar item terfilter saat mode CARI / LIST_TEMUAN / LIST_ADUAN
-        daftar_tampil = []
-        if mode == "CARI":
+        # Siapkan data terfilter. Daftar kanan dan marker peta memakai sumber yang sama,
+        # sehingga filter di daftar otomatis mengubah marker di peta.
+        marker_temuan = [it for it in temuan_list if masih_aktif(it)]
+        marker_aduan = [it for it in aduan_list if masih_aktif(it)]
+        daftar_saya = []
+        if mode == "BROWSE":
             kw = inp_cari_kw.text.strip().lower()
-            for it in temuan_list:
-                lok_str = it.get("loc_found", "")
+
+            def lolos(it):
                 cocok_kat = (kat_terpilih == "SEMUA" or it.get("kategori", "").lower() == kat_terpilih.lower())
                 cocok_kw = (not kw or kw in it.get("keyword", "").lower() or kw in it.get("deskripsi", "").lower())
-                cocok_zona = (zona_filter is None or any(k in lok_str.lower() for k in zona_filter["kata_kunci"]))
-                if cocok_kat and cocok_kw and cocok_zona:
-                    daftar_tampil.append(("Temuan", it))
-        elif mode == "LIST_TEMUAN":
-            for it in temuan_list:
-                lok_str = it.get("loc_found", "")
-                if zona_filter is None or any(k in lok_str.lower() for k in zona_filter["kata_kunci"]):
-                    daftar_tampil.append(("Temuan", it))
-        elif mode == "LIST_ADUAN":
-            for it in aduan_list:
-                lok_str = it.get("lokasi", "")
-                if zona_filter is None or any(k in lok_str.lower() for k in zona_filter["kata_kunci"]):
-                    daftar_tampil.append(("Aduan", it))
+                return cocok_kat and cocok_kw and lolos_waktu(it, rentang_hari)
+
+            marker_temuan = [it for it in marker_temuan if lolos(it)] if browse_tab == "Temuan" else []
+            marker_aduan = [it for it in marker_aduan if lolos(it)] if browse_tab == "Aduan" else []
+        elif mode == "SAYA":
+            daftar_saya = ([("Aduan", it) for it in aduan_list if it.get("nim") == nim_user] +
+                           [("Temuan", it) for it in temuan_list if it.get("nim") == nim_user])
+            marker_temuan = [it for t, it in daftar_saya if t == "Temuan" and masih_aktif(it)]
+            marker_aduan = [it for t, it in daftar_saya if t == "Aduan" and masih_aktif(it)]
+
+        def di_zona(lok):
+            return zona_filter is None or any(k in (lok or "").lower() for k in zona_filter["kata_kunci"])
+
+        daftar_tampil = []
+        if mode == "BROWSE":
+            daftar_tampil += [("Temuan", it) for it in marker_temuan if di_zona(it.get("loc_found", ""))]
+            daftar_tampil += [("Aduan", it) for it in marker_aduan if di_zona(it.get("lokasi", ""))]
+        elif mode == "SAYA":
+            daftar_tampil = daftar_saya
 
         # --------------------------------------------------------------------
         # EVENT HANDLING
         # --------------------------------------------------------------------
         klik_kiri = False
         pos_klik = (0, 0)
+        tombol_angka = -1  # pintasan keyboard 1-7 di menu utama
 
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 pygame.quit()
                 sys.exit()
+
+            # Lightbox foto: klik / Esc menutup
+            if foto_besar_path and (event.type == pygame.MOUSEBUTTONDOWN or
+                                    (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE)):
+                foto_besar_path = None
+                continue
+
+            # Seret file gambar ke jendela = pilih foto (alternatif dialog file)
+            if event.type == pygame.DROPFILE and mode in ("LAPOR", "ADUAN"):
+                set_foto_pending(event.file)
+                continue
 
             if event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_F11:
@@ -595,28 +1000,37 @@ def jalankan_main_menu(layar, nama_user="Mahasiswa ITB", nim_user="19626166", la
                     else:
                         pygame.display.set_mode(ukuran_jendela, pygame.RESIZABLE)
                     continue
+                if mode == "MENU" and event.key in (pygame.K_0, pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4):
+                    tombol_angka = 4 if event.key == pygame.K_0 else event.key - pygame.K_1
+                    continue
                 if event.key == pygame.K_ESCAPE:
-                    if mode != "MENU":
+                    if dd_kat.terbuka or dd_zona.terbuka:
+                        dd_kat.terbuka = False
+                        dd_zona.terbuka = False
+                    elif mode != "MENU":
                         reset_ke_menu()
                     elif layar_penuh:
                         layar_penuh = False
                         pygame.display.set_mode(ukuran_jendela, pygame.RESIZABLE)
                     continue
 
-            if event.type == pygame.MOUSEWHEEL and rect_opsi.collidepoint(mouse_pos):
-                maks_scroll = max(0, len(daftar_tampil) - 4)
-                scroll_idx = max(0, min(maks_scroll, scroll_idx - event.y))
+            if event.type == pygame.MOUSEWHEEL:
+                ditangani = False
+                for dd in (dd_kat, dd_zona):
+                    if dd.terbuka and dd.rect_list.collidepoint(mouse_pos):
+                        dd.gulir(event.y)
+                        ditangani = True
+                if not ditangani and rect_opsi.collidepoint(mouse_pos):
+                    maks_scroll = max(0, len(daftar_tampil) - 4)
+                    scroll_idx = max(0, min(maks_scroll, scroll_idx - event.y))
 
-            if mode == "CARI":
+            if mode == "BROWSE":
                 inp_cari_kw.handle_event(event)
             elif mode in ("LAPOR", "ADUAN"):
                 inp_form_kw.handle_event(event)
                 inp_form_desc.handle_event(event)
                 inp_form_lok.handle_event(event)
                 inp_form_kontak.handle_event(event)
-            elif mode == "KONFIRMASI":
-                inp_konf_id.handle_event(event)
-                inp_konf_nim.handle_event(event)
 
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 klik_kiri = True
@@ -651,12 +1065,60 @@ def jalankan_main_menu(layar, nama_user="Mahasiswa ITB", nim_user="19626166", la
         peta_final.blit(mask_peta, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
         layar.blit(peta_final, rect_peta.topleft)
 
+        # ---- Konversi posisi zona (koordinat peta) -> posisi layar saat ini ----
+        def pos_layar_zona(z):
+            zx_px = int(z["pos"][0] * mw)
+            zy_px = int(z["pos"][1] * mh)
+            return (rect_peta.x + int(((zx_px - x0) / crop_w) * rect_peta.w),
+                    rect_peta.y + int(((zy_px - y0) / crop_h) * rect_peta.h))
+
+        def zona_dekat(pos, radius):
+            if not rect_peta.collidepoint(pos):
+                return None
+            terbaik, jarak_min = None, radius
+            for z_c in ZONA_PETA:
+                zx_c, zy_c = pos_layar_zona(z_c)
+                d = math.hypot(pos[0] - zx_c, pos[1] - zy_c)
+                if d < jarak_min:
+                    terbaik, jarak_min = z_c, d
+            return terbaik
+
+        # ---- Marker data di atas peta: ▲ ditemukan, ● dicari, angka = jumlah (cluster per zona) ----
+        hitung = hitung_marker(marker_temuan, marker_aduan)
+        for z in ZONA_PETA:
+            nt, na = hitung.get(z["id"], (0, 0))
+            if nt + na == 0:
+                continue
+            sx, sy = pos_layar_zona(z)
+            if not rect_peta.collidepoint(sx, sy):
+                continue
+            # Zona rawan: lingkaran redup, makin besar jika laporan makin banyak
+            rad_glow = g(20) + min(nt + na, 8) * g(4)
+            glow = pygame.Surface((rad_glow * 2, rad_glow * 2), pygame.SRCALPHA)
+            pygame.draw.circle(glow, (255, 120, 60, 55), (rad_glow, rad_glow), rad_glow)
+            layar.blit(glow, (sx - rad_glow, sy - rad_glow))
+
+            by = sy - g(26)
+            if nt:
+                gambar_marker(layar, "temuan", sx - (g(14) if na else 0), by, nt, s)
+            if na:
+                gambar_marker(layar, "aduan", sx + (g(14) if nt else 0), by, na, s)
+
+        # ---- Legenda marker (pojok kanan bawah peta) ----
+        f_lg = font(max(9, int(12 * s)), True)
+        r_leg = pygame.Rect(0, 0, g(200), g(30))
+        r_leg.bottomright = (rect_peta.right - g(14), rect_peta.bottom - g(14))
+        leg_bg = pygame.Surface(r_leg.size, pygame.SRCALPHA)
+        pygame.draw.rect(leg_bg, (14, 18, 68, 225), leg_bg.get_rect(), border_radius=g(10))
+        layar.blit(leg_bg, r_leg.topleft)
+        gambar_marker(layar, "temuan", r_leg.x + g(18), r_leg.centery, None, s, g(8))
+        layar.blit(f_lg.render("Ditemukan", True, PUTIH), (r_leg.x + g(32), r_leg.centery - f_lg.get_height() // 2))
+        gambar_marker(layar, "aduan", r_leg.x + g(118), r_leg.centery, None, s, g(8))
+        layar.blit(f_lg.render("Dicari", True, PUTIH), (r_leg.x + g(132), r_leg.centery - f_lg.get_height() // 2))
+
         # Efek highlight berdenyut pada zona yang sedang diperbesar
         if zona_aktif is not None and zoom_saat_ini > 1.15:
-            zx_px = int(zona_aktif["pos"][0] * mw)
-            zy_px = int(zona_aktif["pos"][1] * mh)
-            sx_layar = rect_peta.x + int(((zx_px - x0) / crop_w) * rect_peta.w)
-            sy_layar = rect_peta.y + int(((zy_px - y0) / crop_h) * rect_peta.h)
+            sx_layar, sy_layar = pos_layar_zona(zona_aktif)
 
             denyut = int(8 * math.sin(pygame.time.get_ticks() / 220))
             rad_ring = g(36) + denyut
@@ -687,6 +1149,34 @@ def jalankan_main_menu(layar, nama_user="Mahasiswa ITB", nim_user="19626166", la
                 zona_filter = None
                 zona_aktif = None
                 target_fx, target_fy, target_zoom = 0.5, 0.5, 1.0
+
+        # --------------------------------------------------------------------
+        # PETA INTERAKTIF: tooltip saat hover + klik zona pada peta
+        # --------------------------------------------------------------------
+        zona_hover = zona_dekat(mouse_pos, g(34))
+        if zona_hover is not None:
+            nt_h, na_h = hitung.get(zona_hover["id"], (0, 0))
+            f_tt = font(max(9, int(12 * s)), True)
+            surf_tt = f_tt.render(f"{zona_hover['nama']}  |  {nt_h} ditemukan, {na_h} dicari", True, PUTIH)
+            r_tt = pygame.Rect(0, 0, surf_tt.get_width() + g(20), surf_tt.get_height() + g(12))
+            hx, hy = pos_layar_zona(zona_hover)
+            r_tt.midbottom = (hx, hy - g(44))
+            r_tt.clamp_ip(rect_peta.inflate(-g(10), -g(10)))
+            pygame.draw.rect(layar, (16, 20, 74), r_tt, border_radius=g(8))
+            pygame.draw.rect(layar, BIRU_MUDA, r_tt, 2, border_radius=g(8))
+            layar.blit(surf_tt, (r_tt.x + g(10), r_tt.centery - surf_tt.get_height() // 2))
+
+        klik_di_banner = (zona_aktif is not None and zoom_saat_ini > 1.15
+                          and pos_klik[1] < rect_peta.y + g(62))
+        if klik_kiri and rect_peta.collidepoint(pos_klik) and not klik_di_banner:
+            z_klik = zona_dekat(pos_klik, g(34))
+            if z_klik is not None:
+                if mode == "BROWSE":
+                    zona_filter = z_klik
+                    scroll_idx = 0
+                elif mode in ("LAPOR", "ADUAN"):
+                    form_zona_idx = ZONA_PETA.index(z_klik)
+                target_fx, target_fy, target_zoom = set_fokus_peta(z_klik, 2.15)
 
         # --------------------------------------------------------------------
         # HEADER KANAN ATAS: LOGO TemuIn + IDENTITAS MAHASISWA
@@ -730,26 +1220,28 @@ def jalankan_main_menu(layar, nama_user="Mahasiswa ITB", nim_user="19626166", la
 
         # ==================== MODE 0: MAIN MENU OPSI ====================
         if mode == "MENU":
-            layar.blit(font(24 * s, True).render("Opsi Layanan TemuIn", True, BIRU_ITB), (ox, oy))
-            layar.blit(font(13 * s).render("Pilih menu di bawah ini untuk memulai", True, ABU_TEKS),
+            layar.blit(font(24 * s, True).render("Apa yang terjadi?", True, BIRU_ITB), (ox, oy))
+            layar.blit(font(13 * s).render("Choose 0-4 or click  |  Esc = back  |  Click the map to zoom",
+                                           True, ABU_TEKS),
                        (ox, oy + g(30)))
 
             daftar_opsi = [
-                ("1", "Melaporkan Barang Temuan", "LAPOR", HIJAU),
-                ("2", "Mencari Barang Hilang (Zoom Peta)", "CARI", BIRU_AKSEN),
-                ("3", "Mengadukan Barang Hilang", "ADUAN", BIRU_AKSEN),
-                ("4", "Melihat List Barang Temuan", "LIST_TEMUAN", BIRU_ITB),
-                ("5", "Melihat List Aduan Barang Dicari", "LIST_ADUAN", BIRU_ITB),
-                ("6", "Konfirmasi Status Barang Kembali", "KONFIRMASI", (215, 130, 35)),
-                ("7", "Keluar / Kembali ke Login", "LOGOUT", MERAH),
+                ("1", "Aku kehilangan barang", "ADUAN", BIRU_AKSEN),
+                ("2", "Aku menemukan barang hilang", "LAPOR", HIJAU),
+                ("3", "Jelajahi daftar barang", "BROWSE", BIRU_ITB),
+                ("4", "Status Laporan", "SAYA", ORANYE_FILTER),
+                ("0", "Exit", "LOGOUT", MERAH),
             ]
 
             start_y = oy + g(58)
             tersedia_h = rect_opsi.bottom - g(18) - start_y
-            item_h = max(g(34), (tersedia_h - (len(daftar_opsi) - 1) * g(8)) // len(daftar_opsi))
+            gap_grup = g(14)  # jarak antar kelompok: [1][2] / [3][4] / [0]
+            item_h = max(g(34), (tersedia_h - (len(daftar_opsi) - 1) * g(8) - 2 * gap_grup) // len(daftar_opsi))
+            item_h = min(item_h, g(58))
 
             for idx, (no, judul_opsi, target_mode, warna_badge) in enumerate(daftar_opsi):
-                r_btn = pygame.Rect(ox, start_y + idx * (item_h + g(8)), ow, item_h)
+                tambahan_y = gap_grup * (0 if idx < 2 else 1 if idx < 4 else 2)
+                r_btn = pygame.Rect(ox, start_y + idx * (item_h + g(8)) + tambahan_y, ow, item_h)
                 hov = r_btn.collidepoint(mouse_pos)
                 pygame.draw.rect(layar, (236, 243, 254) if hov else INPUT_BG, r_btn, border_radius=g(11))
                 pygame.draw.rect(layar, BIRU_AKSEN if hov else ABU_BORDER, r_btn, 2 if hov else 1, border_radius=g(11))
@@ -767,49 +1259,62 @@ def jalankan_main_menu(layar, nama_user="Mahasiswa ITB", nim_user="19626166", la
                 panah = font(16 * s, True).render(">", True, BIRU_AKSEN if hov else ABU_TEKS)
                 layar.blit(panah, (r_btn.right - g(18), r_btn.centery - panah.get_height() // 2))
 
-                if klik_kiri and r_btn.collidepoint(pos_klik):
+                if (klik_kiri and r_btn.collidepoint(pos_klik)) or tombol_angka == idx:
                     if target_mode == "LOGOUT":
                         return "LOGOUT"
                     mode = target_mode
                     scroll_idx = 0
                     pesan_notif = ""
-                    if mode == "CARI":
+                    hasil_cocok = None
+                    if mode == "BROWSE":
                         inp_cari_kw.active = True
-                        # Langsung perbesar peta ke pusat kawasan kuliah saat masuk pencarian
-                        target_fx, target_fy, target_zoom = set_fokus_peta(ZONA_PETA[2], 1.85)
+                        zona_filter = None
+                    elif mode == "SAYA":
+                        item_terpilih = None
                     elif mode in ("LAPOR", "ADUAN"):
                         inp_form_kw.text = ""
                         inp_form_desc.text = ""
                         inp_form_lok.text = ""
                         inp_form_kw.active = True
+                        foto_pending_path = None
+                        dd_kat.terbuka = False
+                        dd_zona.terbuka = False
                         target_fx, target_fy, target_zoom = set_fokus_peta(ZONA_PETA[form_zona_idx], 2.05)
 
-        # ==================== MODE 2 / 4 / 5: PENCARIAN & TABEL LIST ====================
-        elif mode in ("CARI", "LIST_TEMUAN", "LIST_ADUAN"):
-            judul_map = {
-                "CARI": "Pencarian Barang Hilang",
-                "LIST_TEMUAN": "Daftar Barang Temuan",
-                "LIST_ADUAN": "Daftar Aduan Barang Hilang",
-            }
-            layar.blit(font(20 * s, True).render(judul_map[mode], True, BIRU_ITB), (ox + g(128), oy + g(3)))
+        # ==================== MODE: BROWSE (FOUND ITEMS / LOST REPORTS) ====================
+        elif mode == "BROWSE":
+            # Tab: Found items / Lost reports (menggantikan 2 menu daftar yang terpisah)
+            tab_x = ox + g(124)
+            tab_w = (ox + ow - tab_x - g(6)) // 2
+            for idx_t, (kunci_t, lbl_t) in enumerate([("Temuan", "Found items"), ("Aduan", "Lost reports")]):
+                r_tab = pygame.Rect(tab_x + idx_t * (tab_w + g(6)), oy, tab_w, g(32))
+                aktif_t = (browse_tab == kunci_t)
+                pygame.draw.rect(layar, BIRU_ITB if aktif_t else INPUT_BG, r_tab, border_radius=g(8))
+                pygame.draw.rect(layar, BIRU_ITB if aktif_t else ABU_BORDER, r_tab, 1, border_radius=g(8))
+                tt = font(13 * s, True).render(lbl_t, True, PUTIH if aktif_t else HITAM)
+                layar.blit(tt, (r_tab.centerx - tt.get_width() // 2, r_tab.centery - tt.get_height() // 2))
+                if klik_kiri and r_tab.collidepoint(pos_klik):
+                    browse_tab = kunci_t
+                    scroll_idx = 0
+                    item_terpilih = None
 
             cur_y = oy + g(44)
 
             # Filter Gedung / Daerah Lokasi (menggerakkan & memperbesar peta di kiri!)
-            layar.blit(font(13 * s, True).render("Filter Daerah Lokasi (Zoom Peta):", True, HITAM), (ox, cur_y))
+            layar.blit(font(13 * s, True).render("Filter Lokasi (atau klik langsung di peta):", True, HITAM), (ox, cur_y))
             cur_y += g(20)
 
-            chip_w = (ow - 2 * g(6)) // 3
-            chip_h = g(26)
-            pilihan_zona = [None] + ZONA_PETA[:8]  # Semua + 8 zona utama
+            chip_w = (ow - 3 * g(6)) // 4
+            chip_h = g(24)
+            pilihan_zona = [None] + ZONA_PETA  # Semua + 10 zona
             for idx_z, z_obj in enumerate(pilihan_zona):
-                cx = ox + (idx_z % 3) * (chip_w + g(6))
-                cy = cur_y + (idx_z // 3) * (chip_h + g(5))
+                cx = ox + (idx_z % 4) * (chip_w + g(6))
+                cy = cur_y + (idx_z // 4) * (chip_h + g(5))
                 r_chip = pygame.Rect(cx, cy, chip_w, chip_h)
                 aktif_c = (zona_filter == z_obj)
                 pygame.draw.rect(layar, BIRU_AKSEN if aktif_c else INPUT_BG, r_chip, border_radius=g(7))
                 pygame.draw.rect(layar, BIRU_AKSEN if aktif_c else ABU_BORDER, r_chip, 1, border_radius=g(7))
-                lbl_c = "Semua Lokasi" if z_obj is None else z_obj["kode"]
+                lbl_c = "Semua" if z_obj is None else LABEL_CHIP.get(z_obj["id"], z_obj["kode"])
                 tc = font(12 * s, True).render(lbl_c, True, PUTIH if aktif_c else HITAM)
                 layar.blit(tc, (r_chip.centerx - tc.get_width() // 2, r_chip.centery - tc.get_height() // 2))
 
@@ -821,13 +1326,37 @@ def jalankan_main_menu(layar, nama_user="Mahasiswa ITB", nim_user="19626166", la
                     else:
                         target_fx, target_fy, target_zoom = set_fokus_peta(z_obj, 2.2)
 
-            cur_y += 3 * (chip_h + g(5)) + g(18)
+            baris_zona = (len(pilihan_zona) + 3) // 4
+            cur_y += baris_zona * (chip_h + g(5)) + g(4)
 
-            # Input kata kunci khusus mode CARI
-            if mode == "CARI":
-                inp_cari_kw.rect = pygame.Rect(ox, cur_y, ow, g(36))
-                inp_cari_kw.draw(layar, s)
-                cur_y += g(44)
+            # Filter waktu (+ chip kategori aktif di slot ke-4)
+            pilihan_waktu = [(0, "Semua waktu"), (7, "7 hari"), (30, "30 hari")]
+            for idx_w, (hari, lbl_w) in enumerate(pilihan_waktu):
+                r_w = pygame.Rect(ox + idx_w * (chip_w + g(6)), cur_y, chip_w, chip_h)
+                aktif_w = (rentang_hari == hari)
+                pygame.draw.rect(layar, BIRU_ITB if aktif_w else INPUT_BG, r_w, border_radius=g(7))
+                pygame.draw.rect(layar, BIRU_ITB if aktif_w else ABU_BORDER, r_w, 1, border_radius=g(7))
+                tw = font(12 * s, True).render(lbl_w, True, PUTIH if aktif_w else HITAM)
+                layar.blit(tw, (r_w.centerx - tw.get_width() // 2, r_w.centery - tw.get_height() // 2))
+                if klik_kiri and r_w.collidepoint(pos_klik):
+                    rentang_hari = hari
+                    scroll_idx = 0
+            if kat_terpilih != "SEMUA":
+                r_k = pygame.Rect(ox + 3 * (chip_w + g(6)), cur_y, chip_w, chip_h)
+                pygame.draw.rect(layar, ORANYE_FILTER, r_k, border_radius=g(7))
+                f_k = font(11 * s, True)
+                tk_txt = potong_teks(f"x {kat_terpilih}", f_k, chip_w - g(10))
+                tk = f_k.render(tk_txt, True, PUTIH)
+                layar.blit(tk, (r_k.centerx - tk.get_width() // 2, r_k.centery - tk.get_height() // 2))
+                if klik_kiri and r_k.collidepoint(pos_klik):
+                    kat_terpilih = "SEMUA"
+                    scroll_idx = 0
+            cur_y += chip_h + g(20)
+
+            # Input kata kunci pencarian
+            inp_cari_kw.rect = pygame.Rect(ox, cur_y, ow, g(36))
+            inp_cari_kw.draw(layar, s)
+            cur_y += g(44)
 
             # Header Tabel
             hdr_tbl = pygame.Rect(ox, cur_y, ow, g(28))
@@ -882,53 +1411,101 @@ def jalankan_main_menu(layar, nama_user="Mahasiswa ITB", nim_user="19626166", la
             judul_f = "Laporkan Barang Temuan" if mode == "LAPOR" else "Adukan Barang Hilang"
             layar.blit(font(20 * s, True).render(judul_f, True, BIRU_ITB), (ox + g(128), oy + g(3)))
 
-            fy = oy + g(54)
-            # Pilih Kategori
-            kat_aktif = KATEGORI_LIST[form_kat_idx]
-            btn_kat = pygame.Rect(ox, fy, ow, g(34))
-            pygame.draw.rect(layar, INPUT_BG, btn_kat, border_radius=g(8))
-            pygame.draw.rect(layar, ABU_BORDER, btn_kat, 1, border_radius=g(8))
-            layar.blit(font(13 * s, True).render(f"Kategori: {kat_aktif}  (Klik untuk ganti)", True, BIRU_ITB),
-                       (btn_kat.x + g(10), btn_kat.centery - font(13 * s, True).get_height() // 2))
-            if klik_kiri and btn_kat.collidepoint(pos_klik):
-                form_kat_idx = (form_kat_idx + 1) % len(KATEGORI_LIST)
+            # ---- Tata letak form ----
+            fy = oy + g(58)
+            gap_dd = g(10)
+            w_kat = int((ow - gap_dd) * 0.40)
+            dd_kat.rect = pygame.Rect(ox, fy, w_kat, g(34))
+            dd_zona.rect = pygame.Rect(ox + w_kat + gap_dd, fy, ow - w_kat - gap_dd, g(34))
+            dd_kat.hitung_list(s, rect_opsi.right - g(12), 170)
+            dd_zona.hitung_list(s, rect_opsi.right - g(12), 290)
+            inp_form_kw.rect = pygame.Rect(ox, fy + g(54), ow, g(36))
+            inp_form_desc.rect = pygame.Rect(ox, fy + g(108), ow, g(36))
+            inp_form_lok.rect = pygame.Rect(ox, fy + g(162), ow, g(36))
+            fy_foto = fy + g(216)
+            r_foto_btn = pygame.Rect(ox, fy_foto, g(130), g(32))
+            r_foto_x = pygame.Rect(ox + ow - g(32), fy_foto, g(32), g(32))
+            btn_simpan = pygame.Rect(ox, fy_foto + g(44), ow, g(36))
 
-            fy += g(42)
-            # Pilih Zona Gedung (sekaligus zoom peta!)
-            z_form = ZONA_PETA[form_zona_idx]
-            btn_zona = pygame.Rect(ox, fy, ow, g(34))
-            pygame.draw.rect(layar, INPUT_BG, btn_zona, border_radius=g(8))
-            pygame.draw.rect(layar, BIRU_AKSEN, btn_zona, 1, border_radius=g(8))
-            layar.blit(font(13 * s, True).render(f"Area Peta: {z_form['nama']}  (Klik ganti)", True, BIRU_AKSEN),
-                       (btn_zona.x + g(10), btn_zona.centery - font(13 * s, True).get_height() // 2))
-            if klik_kiri and btn_zona.collidepoint(pos_klik):
-                form_zona_idx = (form_zona_idx + 1) % len(ZONA_PETA)
-                target_fx, target_fy, target_zoom = set_fokus_peta(ZONA_PETA[form_zona_idx], 2.15)
+            # ---- Klik: dropdown yang terbuka menangkap klik lebih dulu ----
+            klik_f = klik_kiri
+            if klik_kiri:
+                for dd in (dd_kat, dd_zona):
+                    if not dd.terbuka:
+                        continue
+                    if dd.rect_list.collidepoint(pos_klik):
+                        pilih = dd.opsi_di(pos_klik)
+                        if pilih is not None:
+                            if dd is dd_kat:
+                                form_kat_idx = pilih
+                            else:
+                                form_zona_idx = pilih
+                                target_fx, target_fy, target_zoom = set_fokus_peta(ZONA_PETA[pilih], 2.15)
+                            inp_form_kw.active = True
+                        dd.terbuka = False
+                        klik_f = False
+                    elif dd.rect.collidepoint(pos_klik):
+                        dd.terbuka = False
+                        klik_f = False
+                    else:
+                        dd.terbuka = False
+                if klik_f:
+                    for dd, lain in ((dd_kat, dd_zona), (dd_zona, dd_kat)):
+                        if dd.rect.collidepoint(pos_klik):
+                            dd.terbuka = True
+                            lain.terbuka = False
+                            klik_f = False
 
-            fy += g(54)
-            inp_form_kw.rect = pygame.Rect(ox, fy, ow, g(36))
+            # ---- Gambar dropdown (kotak) & field teks ----
+            dd_kat.draw_kotak(layar, s, KATEGORI_LIST[form_kat_idx])
+            dd_zona.draw_kotak(layar, s, ZONA_PETA[form_zona_idx]["nama"])
             inp_form_kw.draw(layar, s)
-
-            fy += g(56)
-            inp_form_desc.rect = pygame.Rect(ox, fy, ow, g(36))
             inp_form_desc.draw(layar, s)
-
-            fy += g(56)
-            inp_form_lok.rect = pygame.Rect(ox, fy, ow, g(36))
             inp_form_lok.draw(layar, s)
 
-            fy += g(46)
-            btn_simpan = pygame.Rect(ox, fy, ow, g(40))
+            # ---- Foto barang (opsional): dialog file atau seret file ke jendela ----
+            layar.blit(font(13 * s, True).render("Foto Barang (opsional)", True, HITAM), (ox, fy_foto - g(19)))
+            hov_f = r_foto_btn.collidepoint(mouse_pos)
+            pygame.draw.rect(layar, BIRU_HOVER if hov_f else BIRU_ITB, r_foto_btn, border_radius=g(8))
+            tf = font(13 * s, True).render("Pilih Foto...", True, PUTIH)
+            layar.blit(tf, (r_foto_btn.centerx - tf.get_width() // 2, r_foto_btn.centery - tf.get_height() // 2))
+            f_nf = font(12 * s)
+            nama_f = os.path.basename(foto_pending_path) if foto_pending_path else "Belum ada foto (bisa juga seret file ke jendela)"
+            teks_nf = potong_teks(nama_f, f_nf, ow - g(130) - g(32) - g(28))
+            layar.blit(f_nf.render(teks_nf, True, HITAM if foto_pending_path else ABU_TEKS),
+                       (r_foto_btn.right + g(10), r_foto_btn.centery - f_nf.get_height() // 2))
+            if foto_pending_path:
+                pygame.draw.rect(layar, MERAH, r_foto_x, border_radius=g(8))
+                tx = font(14 * s, True).render("x", True, PUTIH)
+                layar.blit(tx, (r_foto_x.centerx - tx.get_width() // 2, r_foto_x.centery - tx.get_height() // 2))
+            if klik_f and r_foto_btn.collidepoint(pos_klik):
+                path_pilih, tersedia = pilih_file_gambar()
+                if not tersedia:
+                    pesan_notif = "Dialog file tidak tersedia. Seret file gambar ke jendela ini."
+                    warna_notif = MERAH
+                    hasil_cocok = None
+                elif path_pilih:
+                    set_foto_pending(path_pilih)
+            elif foto_pending_path and klik_f and r_foto_x.collidepoint(pos_klik):
+                foto_pending_path = None
+                pesan_notif = ""
+
+            # ---- Simpan ----
             pygame.draw.rect(layar, HIJAU if mode == "LAPOR" else BIRU_AKSEN, btn_simpan, border_radius=g(10))
             ts = font(15 * s, True).render("Simpan Data ke Sistem", True, PUTIH)
             layar.blit(ts, (btn_simpan.centerx - ts.get_width() // 2, btn_simpan.centery - ts.get_height() // 2))
 
-            if klik_kiri and btn_simpan.collidepoint(pos_klik):
+            if klik_f and btn_simpan.collidepoint(pos_klik):
                 if inp_form_kw.text.strip():
-                    prefix = "L" if mode == "LAPOR" else "A"
-                    new_id = (prefix + str(uuid.uuid1())[:5]).upper()
+                    new_id = generate_id(temuan_list if mode == "LAPOR" else aduan_list,
+                                         "Pelaporan" if mode == "LAPOR" else "Pengaduan")
                     waktu_skrg = datetime.now().strftime("%d/%m/%y %H.%M")
-                    lok_gabung = f"{ZONA_PETA[form_zona_idx]['kode']} - {inp_form_lok.text.strip()}".strip(" -")
+                    # Pakai nama zona (bukan kode angka) agar lokasi selalu terdeteksi ke zona yang benar
+                    lok_gabung = f"{ZONA_PETA[form_zona_idx]['nama']} - {inp_form_lok.text.strip()}".strip(" -")
+                    nama_foto = None
+                    if foto_pending_path:
+                        nama_foto = simpan_foto(foto_pending_path, new_id,
+                                                "pelaporan" if mode == "LAPOR" else "pengaduan")
                     if mode == "LAPOR":
                         baru = {
                             "nama_lengkap": nama_user,
@@ -941,7 +1518,8 @@ def jalankan_main_menu(layar, nama_user="Mahasiswa ITB", nim_user="19626166", la
                             "waktu": waktu_skrg,
                             "loc_found": lok_gabung,
                             "loc_pick": "Sekretariat Ditsama",
-                            "path_gambar": f"foto_pelaporan_{new_id}.jpg",
+                            "path_gambar": nama_foto or f"foto_pelaporan_{new_id}.jpg",
+                            "status": "Aktif",
                         }
                         temuan_list.insert(0, baru)
                         item_terpilih = baru
@@ -957,7 +1535,8 @@ def jalankan_main_menu(layar, nama_user="Mahasiswa ITB", nim_user="19626166", la
                             "deskripsi": inp_form_desc.text.strip() or "-",
                             "waktu": waktu_skrg,
                             "lokasi": lok_gabung,
-                            "path_gambar": f"foto_pengaduan_{new_id}.jpg",
+                            "path_gambar": nama_foto or f"foto_pengaduan_{new_id}.jpg",
+                            "status": "Aktif",
                         }
                         aduan_list.insert(0, baru)
                         item_terpilih = baru
@@ -966,74 +1545,125 @@ def jalankan_main_menu(layar, nama_user="Mahasiswa ITB", nim_user="19626166", la
                     simpan_data_csv(temuan_list, aduan_list)
                     pesan_notif = f"Tersimpan dengan ID {new_id}!"
                     warna_notif = HIJAU
+                    foto_pending_path = None
+
+                    # Pencocokan otomatis: aduan -> cari di barang temuan, temuan -> cari di aduan
+                    z_simpan = ZONA_PETA[form_zona_idx]
+                    kat_simpan = KATEGORI_LIST[form_kat_idx]
+                    if mode == "ADUAN":
+                        total_c, sama_c = hitung_kecocokan(
+                            kat_simpan, z_simpan, [x for x in temuan_list if masih_aktif(x)], "loc_found")
+                        tujuan_c = "Temuan"
+                    else:
+                        total_c, sama_c = hitung_kecocokan(
+                            kat_simpan, z_simpan, [x for x in aduan_list if masih_aktif(x)], "lokasi")
+                        tujuan_c = "Aduan"
+                    hasil_cocok = ({"kat": kat_simpan, "zona": z_simpan, "n": total_c,
+                                    "sama": sama_c, "mode": tujuan_c} if total_c else None)
+
                     inp_form_kw.text = ""
                     inp_form_desc.text = ""
                 else:
                     pesan_notif = "Keyword barang wajib diisi."
                     warna_notif = MERAH
+                    hasil_cocok = None
 
             if pesan_notif:
-                layar.blit(font(13 * s, True).render(pesan_notif, True, warna_notif), (ox, btn_simpan.bottom + g(8)))
+                layar.blit(font(13 * s, True).render(pesan_notif, True, warna_notif), (ox, btn_simpan.bottom + g(6)))
 
-        # ==================== MODE 6: KONFIRMASI STATUS ====================
-        elif mode == "KONFIRMASI":
-            layar.blit(font(20 * s, True).render("Konfirmasi Barang Kembali", True, BIRU_ITB), (ox + g(128), oy + g(3)))
-
-            ky = oy + g(52)
-            for idx_k, jns in enumerate(["Temuan", "Aduan"]):
-                rk = pygame.Rect(ox + idx_k * (ow // 2 + g(4)), ky, ow // 2 - g(4), g(34))
-                aktif_k = (konf_jenis == jns)
-                pygame.draw.rect(layar, BIRU_AKSEN if aktif_k else INPUT_BG, rk, border_radius=g(8))
-                pygame.draw.rect(layar, BIRU_AKSEN if aktif_k else ABU_BORDER, rk, 1, border_radius=g(8))
-                tk = font(14 * s, True).render(f"Data {jns}", True, PUTIH if aktif_k else HITAM)
-                layar.blit(tk, (rk.centerx - tk.get_width() // 2, rk.centery - tk.get_height() // 2))
-                if klik_kiri and rk.collidepoint(pos_klik):
-                    konf_jenis = jns
-                    sisa_percobaan = 3
+            if hasil_cocok and warna_notif == HIJAU:
+                btn_cocok = pygame.Rect(ox, btn_simpan.bottom + g(28), ow, g(30))
+                hov_c = btn_cocok.collidepoint(mouse_pos)
+                pygame.draw.rect(layar, ORANYE_FILTER if hov_c else (230, 150, 55), btn_cocok, border_radius=g(9))
+                jenis_c = "barang temuan" if hasil_cocok["mode"] == "Temuan" else "aduan"
+                f_c = font(13 * s, True)
+                txt_c = potong_teks(
+                    f"Lihat {hasil_cocok['n']} {jenis_c} sekategori ({hasil_cocok['sama']} di area yang sama)",
+                    f_c, ow - g(20))
+                tcc = f_c.render(txt_c, True, PUTIH)
+                layar.blit(tcc, (btn_cocok.centerx - tcc.get_width() // 2, btn_cocok.centery - tcc.get_height() // 2))
+                if klik_f and btn_cocok.collidepoint(pos_klik):
+                    kat_terpilih = hasil_cocok["kat"]
+                    mode = "BROWSE"
+                    browse_tab = hasil_cocok["mode"]
+                    zona_filter = None
+                    scroll_idx = 0
                     pesan_notif = ""
+                    target_fx, target_fy, target_zoom = set_fokus_peta(hasil_cocok["zona"], 2.0)
+                    hasil_cocok = None
 
-            ky += g(62)
-            inp_konf_id.rect = pygame.Rect(ox, ky, ow, g(38))
-            inp_konf_id.draw(layar, s)
+            # ---- Daftar dropdown digambar paling akhir agar menimpa elemen lain ----
+            dd_kat.draw_list(layar, s, form_kat_idx, mouse_pos)
+            dd_zona.draw_list(layar, s, form_zona_idx, mouse_pos)
 
-            ky += g(62)
-            inp_konf_nim.rect = pygame.Rect(ox, ky, ow, g(38))
-            inp_konf_nim.draw(layar, s)
+        # ==================== MODE: MY REPORTS & STATUS ====================
+        elif mode == "SAYA":
+            layar.blit(font(20 * s, True).render("My reports & status", True, BIRU_ITB), (ox + g(128), oy + g(3)))
+            cur_y = oy + g(44)
+            layar.blit(font(12 * s).render("Hanya laporan milikmu. Klik baris untuk melihatnya di peta.", True, ABU_TEKS),
+                       (ox, cur_y))
+            cur_y += g(24)
 
-            ky += g(52)
-            btn_hapus = pygame.Rect(ox, ky, ow, g(40))
-            pygame.draw.rect(layar, MERAH, btn_hapus, border_radius=g(10))
-            th = font(14 * s, True).render("Verifikasi NIM & Hapus Data", True, PUTIH)
-            layar.blit(th, (btn_hapus.centerx - th.get_width() // 2, btn_hapus.centery - th.get_height() // 2))
+            hdr_tbl = pygame.Rect(ox, cur_y, ow, g(28))
+            pygame.draw.rect(layar, BIRU_ITB, hdr_tbl, border_radius=g(7))
+            f_th = font(12 * s, True)
+            for x_off, lbl_h in ((g(10), "ID"), (g(82), "Barang"), (ow - g(250), "Tipe"), (ow - g(170), "Status")):
+                layar.blit(f_th.render(lbl_h, True, PUTIH), (hdr_tbl.x + x_off, hdr_tbl.centery - f_th.get_height() // 2))
+            cur_y += g(32)
 
-            if klik_kiri and btn_hapus.collidepoint(pos_klik):
-                target_list = temuan_list if konf_jenis == "Temuan" else aduan_list
-                id_in = inp_konf_id.text.strip().upper()
-                nim_in = inp_konf_nim.text.strip()
-                cocok = next((x for x in target_list if x.get("ID", "").upper() == id_in), None)
-                if cocok is None:
-                    pesan_notif = "ID tidak ditemukan di database."
-                    warna_notif = MERAH
-                elif cocok.get("nim", "").strip() == nim_in:
-                    target_list.remove(cocok)
-                    simpan_data_csv(temuan_list, aduan_list)
-                    if item_terpilih and item_terpilih.get("ID") == cocok.get("ID"):
-                        item_terpilih = None
-                    pesan_notif = f"Status ID {id_in} terkonfirmasi & dihapus."
-                    warna_notif = HIJAU
-                    inp_konf_id.text = ""
-                    inp_konf_nim.text = ""
-                    sisa_percobaan = 3
-                else:
-                    sisa_percobaan -= 1
-                    if sisa_percobaan <= 0:
-                        reset_ke_menu()
-                    else:
-                        pesan_notif = f"NIM tidak cocok! Sisa percobaan: {sisa_percobaan}"
-                        warna_notif = MERAH
+            btn_balik = pygame.Rect(ox, rect_opsi.bottom - g(16) - g(38), ow, g(38))
+            sisa_tinggi = btn_balik.y - g(26) - cur_y
+            baris_h = g(36)
+            maks_baris = max(2, sisa_tinggi // (baris_h + g(5)))
+            tampil_slice = daftar_tampil[scroll_idx:scroll_idx + maks_baris]
+            temuan_aktif = [x for x in temuan_list if masih_aktif(x)]
 
+            if not tampil_slice:
+                layar.blit(font(14 * s).render("Belum ada laporan atas namamu.", True, ABU_TEKS),
+                           (ox + g(8), cur_y + g(12)))
+            else:
+                f_td = font(13 * s, True)
+                for idx_r, (tipe_it, it) in enumerate(tampil_slice):
+                    r_row = pygame.Rect(ox, cur_y + idx_r * (baris_h + g(5)), ow, baris_h)
+                    dipilih = (item_terpilih is not None and item_terpilih.get("ID") == it.get("ID"))
+                    hov_r = r_row.collidepoint(mouse_pos)
+                    bg_r = (224, 236, 255) if dipilih else ((240, 245, 252) if hov_r else INPUT_BG)
+                    pygame.draw.rect(layar, bg_r, r_row, border_radius=g(8))
+                    pygame.draw.rect(layar, BIRU_AKSEN if dipilih else ABU_BORDER, r_row, 2 if dipilih else 1, border_radius=g(8))
+
+                    label_st, warna_st = status_laporan(tipe_it, it, temuan_aktif)
+                    cy_r = r_row.centery
+                    layar.blit(f_td.render(it.get("ID", "-"), True, BIRU_AKSEN),
+                               (r_row.x + g(10), cy_r - f_td.get_height() // 2))
+                    kw_short = potong_teks(it.get("keyword", "-"), f_td, ow - g(340))
+                    layar.blit(f_td.render(kw_short, True, HITAM), (r_row.x + g(82), cy_r - f_td.get_height() // 2))
+                    layar.blit(f_td.render("Found" if tipe_it == "Temuan" else "Lost", True, HITAM),
+                               (r_row.x + ow - g(250), cy_r - f_td.get_height() // 2))
+                    layar.blit(f_td.render(label_st, True, warna_st),
+                               (r_row.x + ow - g(170), cy_r - f_td.get_height() // 2))
+
+                    if klik_kiri and r_row.collidepoint(pos_klik):
+                        item_terpilih = it
+                        tipe_item_terpilih = tipe_it
+                        lok_s = it.get("loc_found") if tipe_it == "Temuan" else it.get("lokasi", "")
+                        z_cocok = deteksi_zona_dari_teks(lok_s)
+                        if z_cocok:
+                            target_fx, target_fy, target_zoom = set_fokus_peta(z_cocok, 2.25)
+
+            # Konfirmasi: tandai laporan milik sendiri sebagai sudah dikembalikan
+            bisa_tandai = (item_terpilih is not None and item_terpilih.get("nim") == nim_user
+                           and masih_aktif(item_terpilih))
             if pesan_notif:
-                layar.blit(font(13 * s, True).render(pesan_notif, True, warna_notif), (ox, btn_hapus.bottom + g(10)))
+                layar.blit(font(13 * s, True).render(pesan_notif, True, warna_notif), (ox, btn_balik.y - g(22)))
+            pygame.draw.rect(layar, HIJAU if bisa_tandai else ABU_BORDER, btn_balik, border_radius=g(10))
+            lbl_b = "Tandai sudah dikembalikan" if bisa_tandai else "Pilih laporanmu yang masih aktif"
+            tb2 = font(14 * s, True).render(lbl_b, True, PUTIH if bisa_tandai else ABU_TEKS)
+            layar.blit(tb2, (btn_balik.centerx - tb2.get_width() // 2, btn_balik.centery - tb2.get_height() // 2))
+            if klik_kiri and bisa_tandai and btn_balik.collidepoint(pos_klik):
+                item_terpilih["status"] = "Dikembalikan"
+                simpan_data_csv(temuan_list, aduan_list)
+                pesan_notif = f"ID {item_terpilih.get('ID')} ditandai sudah dikembalikan."
+                warna_notif = HIJAU
 
         # --------------------------------------------------------------------
         # PANEL KANAN BAWAH: KOTAK GAMBAR BARANG (KOSONG DULU SAAT INI)
@@ -1047,29 +1677,41 @@ def jalankan_main_menu(layar, nama_user="Mahasiswa ITB", nim_user="19626166", la
         gw = rect_gambar.w - g(40)
         gh = rect_gambar.h - g(28)
 
-        if item_terpilih is None:
+        f_dt_j = font(16 * s, True)
+        f_dt = font(13 * s)
+
+        if mode in ("LAPOR", "ADUAN") and foto_pending_path:
+            # Preview foto yang akan dilampirkan (belum disimpan)
+            sisi_img = min(gh, int(gw * 0.42))
+            box_img = pygame.Rect(gx, gy, sisi_img, gh)
+            if gambar_ke_kotak(layar, foto_pending_path, box_img, s) and klik_kiri and box_img.collidepoint(pos_klik):
+                foto_besar_path = foto_pending_path
+            dx = box_img.right + g(16)
+            dw = rect_gambar.right - g(20) - dx
+            layar.blit(f_dt_j.render("Preview foto", True, BIRU_ITB), (dx, gy + g(2)))
+            for idx_d, txt_d in enumerate([os.path.basename(foto_pending_path),
+                                           "Belum disimpan: klik Simpan",
+                                           "Klik gambar untuk memperbesar",
+                                           "Klik 'x' untuk membatalkan foto"]):
+                layar.blit(f_dt.render(potong_teks(txt_d, f_dt, dw), True, HITAM if idx_d == 0 else ABU_TEKS),
+                           (dx, gy + g(28) + idx_d * g(21)))
+        elif item_terpilih is None:
             kotak_kosong = pygame.Rect(gx, gy, gw, gh)
             pygame.draw.rect(layar, INPUT_BG, kotak_kosong, border_radius=g(14))
             pygame.draw.rect(layar, ABU_BORDER, kotak_kosong, 2, border_radius=g(14))
             t_info = font(14 * s, True).render("Preview Gambar Barang", True, BIRU_ITB)
-            t_sub = font(12 * s).render("Klik barang pada daftar di atas untuk menampilkan kotak gambar", True, ABU_TEKS)
+            t_sub = font(12 * s).render("Klik barang pada daftar di atas untuk menampilkan fotonya", True, ABU_TEKS)
             layar.blit(t_info, (kotak_kosong.centerx - t_info.get_width() // 2, kotak_kosong.centery - g(16)))
             layar.blit(t_sub, (kotak_kosong.centerx - t_sub.get_width() // 2, kotak_kosong.centery + g(6)))
         else:
-            # Kotak gambar di sebelah kiri (kosong dulu sesuai instruksi) + rincian singkat di sebelahnya
             sisi_img = min(gh, int(gw * 0.42))
             box_img = pygame.Rect(gx, gy, sisi_img, gh)
-            pygame.draw.rect(layar, INPUT_BG, box_img, border_radius=g(12))
-            pygame.draw.rect(layar, BIRU_AKSEN, box_img, 2, border_radius=g(12))
-
-            lbl_kosong = font(12 * s).render("[Gambar Kosong]", True, ABU_TEKS)
-            layar.blit(lbl_kosong, (box_img.centerx - lbl_kosong.get_width() // 2,
-                                    box_img.centery - lbl_kosong.get_height() // 2))
+            path_item = cari_gambar_item(item_terpilih, tipe_item_terpilih)
+            if gambar_ke_kotak(layar, path_item, box_img, s) and klik_kiri and box_img.collidepoint(pos_klik):
+                foto_besar_path = path_item
 
             dx = box_img.right + g(16)
             dw = rect_gambar.right - g(20) - dx
-            f_dt_j = font(16 * s, True)
-            f_dt = font(13 * s)
 
             judul_brg = potong_teks(f"{item_terpilih.get('keyword')} ({item_terpilih.get('ID')})", f_dt_j, dw)
             layar.blit(f_dt_j.render(judul_brg, True, BIRU_ITB), (dx, gy + g(2)))
@@ -1084,6 +1726,23 @@ def jalankan_main_menu(layar, nama_user="Mahasiswa ITB", nim_user="19626166", la
             for idx_d, txt_d in enumerate(baris_detail):
                 layar.blit(f_dt.render(potong_teks(txt_d, f_dt, dw), True, HITAM),
                            (dx, gy + g(28) + idx_d * g(21)))
+            if path_item:
+                layar.blit(font(11 * s).render("Klik gambar untuk memperbesar", True, ABU_TEKS),
+                           (dx, gy + g(28) + len(baris_detail) * g(21)))
+
+        # ---- Lightbox: foto diperbesar di atas semua elemen ----
+        if foto_besar_path:
+            surf_b = muat_gambar(foto_besar_path)
+            if surf_b is not None:
+                gelap = pygame.Surface((lebar, tinggi), pygame.SRCALPHA)
+                gelap.fill((8, 12, 40, 225))
+                layar.blit(gelap, (0, 0))
+                img_b = gambar_skala_fit(foto_besar_path, surf_b, int(lebar * 0.86), int(tinggi * 0.80))
+                r_img_b = img_b.get_rect(center=(lebar // 2, tinggi // 2 - g(10)))
+                pygame.draw.rect(layar, PUTIH, r_img_b.inflate(g(16), g(16)), border_radius=g(10))
+                layar.blit(img_b, r_img_b)
+                t_tutup = font(13 * s, True).render("Klik di mana saja atau tekan Esc untuk menutup", True, PUTIH)
+                layar.blit(t_tutup, (lebar // 2 - t_tutup.get_width() // 2, r_img_b.bottom + g(20)))
 
         pygame.display.flip()
 

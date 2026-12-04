@@ -1,0 +1,6 @@
+*.json
+*.csv
+gambar_pelaporan/*
+gambar_pengaduan/*
+!gambar_pelaporan/.gitkeep
+!gambar_pengaduan/.gitkeep
