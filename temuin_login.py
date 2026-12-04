@@ -497,10 +497,10 @@ def main():
     layar = pygame.display.set_mode(UKURAN_JENDELA, pygame.RESIZABLE)
     foto = muat_foto()
 
-    login_nim = InputBox("NIM", "Masukkan NIM (cth: 19626166)")
+    login_nim = InputBox("NIM", "Masukkan NIM (cth: 196*****)")
     login_pw = InputBox("Password", "Masukkan password", rahasia=True)
     reg_nama = InputBox("Nama", "Masukkan Nama Lengkap")
-    reg_nim = InputBox("NIM", "Masukkan NIM (cth: 19626166)")
+    reg_nim = InputBox("NIM", "Masukkan NIM (cth: 196*****)")
     reg_kontak = InputBox("Kontak", "No. HP / WhatsApp")
     reg_pw = InputBox("Password", f"Minimal {MIN_PASSWORD} karakter", rahasia=True)
     reg_konfirmasi = InputBox("Konfirmasi Password", "Ulangi password", rahasia=True)
