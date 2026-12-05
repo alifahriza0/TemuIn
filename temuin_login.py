@@ -1,14 +1,18 @@
-import hashlib
-import hmac
-import json
 import math
 import os
 import sys
-import time
 from types import SimpleNamespace
 
 import pygame
 from PIL import Image
+
+from temuin_auth import KesalahanAuth, LayananAuth
+from temuin_storage import KesalahanData
+from temuin_validation import MIN_PASSWORD
+
+# Entry point and imports from temuin_main must share the same session service.
+if __name__ == "__main__":
+    sys.modules["temuin_login"] = sys.modules[__name__]
 
 pygame.init()
 pygame.display.set_caption("TemuIn - Login Menu")
@@ -52,106 +56,42 @@ INSTRUKSI = "Silakan masuk atau daftar akun untuk melanjutkan."
 NAMA_FONT = "segoeui,arial,helvetica,dejavusans,freesans"
 PIN_MARGIN = 2
 
-FILE_AKUN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "akun.json")
-MIN_PASSWORD = 6
-MAKS_SALAH = 3
-LAMA_KUNCI = 30  # detik
-SALAH_IDENTITAS = "NIM atau kontak tidak cocok."
-NIM_BELUM_ADA = "NIM belum ada! Ingin buat akun? Klik di sini."
+FOLDER_APP = os.path.dirname(os.path.abspath(__file__))
+# Normal mode always reads the project folder.
+FOLDER_DATA = FOLDER_APP
+FILE_AKUN = os.path.join(FOLDER_DATA, "akun.json")
+FILE_SECURITY = os.path.join(FOLDER_DATA, "runtime", "security_state.json")
+
+_LAYANAN_AUTH = None
+_LAYANAN_KTM = None
 
 
-# ----------------------------------------------------------------------------
-# DATA AKUN (password disimpan sebagai hash, bukan teks asli)
-# ----------------------------------------------------------------------------
-def muat_akun():
-    # File rusak sengaja dibiarkan error agar tidak tertimpa data kosong.
-    if not os.path.exists(FILE_AKUN):
-        return {}
-    with open(FILE_AKUN, encoding="utf-8") as f:
-        return json.load(f)
+def layanan_auth():
+    global _LAYANAN_AUTH
+    if _LAYANAN_AUTH is None:
+        _LAYANAN_AUTH = LayananAuth(FILE_AKUN, path_security=FILE_SECURITY)
+    return _LAYANAN_AUTH
 
 
-def hash_password(password, salt):
-    return hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 600_000).hex()
+def layanan_ktm():
+    global _LAYANAN_KTM
+    if _LAYANAN_KTM is None:
+        from temuin_ktm import LayananKTM
+        _LAYANAN_KTM = LayananKTM(layanan_auth())
+    return _LAYANAN_KTM
 
 
-def cek_password_baru(password, konfirmasi):
-    if len(password) < MIN_PASSWORD:
-        return f"Password minimal {MIN_PASSWORD} karakter."
-    if password != konfirmasi:
-        return "Konfirmasi password tidak sama."
-    return None
+_LAYANAN_KLAIM = None
+
+def layanan_klaim():
+    global _LAYANAN_KLAIM
+    if _LAYANAN_KLAIM is None:
+        from temuin_klaim import LayananKlaim
+        _LAYANAN_KLAIM = LayananKlaim(layanan_auth(), layanan_ktm())
+    return _LAYANAN_KLAIM
 
 
-def simpan_password(akun, nim, password):
-    salt = os.urandom(16).hex()
-    akun[nim].update(salt=salt, hash=hash_password(password, salt))
-    sementara = FILE_AKUN + ".tmp"
-    with open(sementara, "w", encoding="utf-8") as f:
-        json.dump(akun, f, indent=2)
-    os.replace(sementara, FILE_AKUN)
-
-
-def daftar_akun(nama, nim, kontak, password, konfirmasi):
-    """Mengembalikan pesan error, atau None kalau berhasil."""
-    if not (nama and nim and kontak and password and konfirmasi):
-        return "Harap isi semua kolom."
-    if not nim.isdigit():
-        return "NIM hanya boleh berisi angka."
-    error = cek_password_baru(password, konfirmasi)
-    if error:
-        return error
-    akun = muat_akun()
-    if nim in akun:
-        return "NIM sudah terdaftar. Silakan masuk."
-    akun[nim] = {"nama": nama, "kontak": kontak}
-    simpan_password(akun, nim, password)
-    return None
-
-
-def reset_password(nim, kontak, password, konfirmasi):
-    """Mengembalikan pesan error, atau None kalau berhasil."""
-    if not (nim and kontak and password and konfirmasi):
-        return "Harap isi semua kolom."
-    error = cek_password_baru(password, konfirmasi)
-    if error:
-        return error
-    akun = muat_akun()
-    if nim not in akun or akun[nim]["kontak"] != kontak:
-        return SALAH_IDENTITAS
-    simpan_password(akun, nim, password)
-    return None
-
-
-def cek_login(nim, password):
-    """Mengembalikan data akun kalau cocok, selain itu None."""
-    data = muat_akun().get(nim)
-    if data and hmac.compare_digest(data["hash"], hash_password(password, data["salt"])):
-        return data
-    return None
-
-
-# ----------------------------------------------------------------------------
-# BATAS PERCOBAAN
-# shortcut: hitungan hilang kalau aplikasi ditutup, simpan ke file/server bila perlu lebih aman
-# ----------------------------------------------------------------------------
-def sisa_kunci(percobaan, kini):
-    return max(0, math.ceil(percobaan["sampai"] - kini))
-
-
-def catat_gagal(percobaan, kini, pesan):
-    percobaan["gagal"] += 1
-    if percobaan["gagal"] >= MAKS_SALAH:
-        percobaan.update(gagal=0, sampai=kini + LAMA_KUNCI)
-        return pesan_kunci(LAMA_KUNCI)
-    return f"{pesan} Sisa percobaan: {MAKS_SALAH - percobaan['gagal']}."
-
-
-def pesan_kunci(sisa):
-    return f"PERINGATAN: {MAKS_SALAH} kali salah! Coba lagi dalam {sisa} detik."
-
-
-# ----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
 # FONT & TEKS
 # ----------------------------------------------------------------------------
 _cache_font = {}
@@ -319,7 +259,7 @@ class InputBox:
             if event.key == pygame.K_BACKSPACE:
                 self.text = self.text[:-1]
             elif event.key not in (pygame.K_RETURN, pygame.K_TAB, pygame.K_ESCAPE, pygame.K_F11):
-                if event.unicode and event.unicode.isprintable() and len(self.text) < 60:
+                if event.unicode and event.unicode.isprintable() and len(self.text) < 128:
                     self.text += event.unicode
 
     def draw(self, surface, s):
@@ -354,384 +294,171 @@ class InputBox:
 # TATA LETAK LOGIN, REGISTER & LUPA PASSWORD
 # ----------------------------------------------------------------------------
 def susun(lebar, tinggi, layar_penuh, foto, halaman, inputs):
-    s = max(0.8, min(1.6, lebar / 1280, tinggi / 760))
-    g = lambda v: int(v * s)
-    masuk = halaman == "login"
-    rapat = not masuk  # register & lupa password punya lebih banyak kolom
-
+    daftar = halaman == "register"
+    reset = halaman == "reset"
+    ringkas = daftar or reset
+    s = min(1.35, lebar / 1280, tinggi / (760 if ringkas else 650))
+    g = lambda v: max(1, int(v * s))
     statis = buat_latar(lebar, tinggi, foto)
-    margin_x = int(lebar * 0.07)
-
-    f_judul = font(38 * s, True)
-    f_sub = font(16 * s)
-    f_label = font(15 * s, True)
-    f_btn = font(19 * s, True)
-    f_status = font(15 * s)
-
-    kartu_w = int(max(360, min(470 * s, lebar * 0.36)))
-    pad = g(28 if rapat else 40)
-    t_input = g(42 if rapat else 52)
-    t_btn = g(46 if rapat else 54)
-    gap_label = g(2 if rapat else 8)
-    gap_kolom = g(8 if rapat else 22)
-
-    y = pad
-    y_judul = y
-    y += f_judul.get_linesize() + g(4)
-    y_sub = y
-    y += f_sub.get_linesize() + g(12 if rapat else 30)
+    cw = min(int(lebar * .49), g(555))
+    pad = g(25)
+    f_label, f_status, f_btn = font(16*s, True), font(15*s), font(19*s, True)
+    y = pad + g(66)
     posisi = []
-    for _ in inputs:
-        y_label = y
-        y += f_label.get_linesize() + gap_label
-        posisi.append((y_label, y))
-        y += t_input + gap_kolom
-    y += g(0 if rapat else 8)
-    y_lupa = y - g(14)  # tepat di bawah kolom password
-    if masuk:
-        y += f_status.get_linesize()
-    y_btn = y
-    y += t_btn + g(10)
-    y_link = y
-    y += f_status.get_linesize() + g(6)
-    y_status = y
-    y += f_status.get_linesize() * 2 + pad
-    kartu_h = y
-
-    kartu_x = lebar - margin_x - kartu_w
-    kartu_y = (tinggi - kartu_h) // 2
-    kartu = pygame.Rect(kartu_x, kartu_y, kartu_w, kartu_h)
-    radius = g(22)
-
-    bayang, tepi = bayangan_lembut(kartu_w, kartu_h, radius)
-    statis.blit(bayang, (kartu_x - tepi, kartu_y - tepi + g(10)))
-    pygame.draw.rect(statis, PUTIH, kartu, border_radius=radius)
-
-    x_dalam = kartu_x + pad
-    lebar_dalam = kartu_w - 2 * pad
-    judul_kartu, sub_kartu = {
-        "login": ("Sign in", "Masuk dengan NIM dan password Anda"),
-        "register": ("Register", "Buat akun baru TemuIn"),
-        "lupa": ("Lupa Password", "Verifikasi NIM dan kontak terdaftar"),
-    }[halaman]
-    statis.blit(f_judul.render(judul_kartu, True, BIRU_ITB), (x_dalam, kartu_y + y_judul))
-    statis.blit(f_sub.render(sub_kartu, True, ABU_TEKS), (x_dalam, kartu_y + y_sub))
-
-    for box, (y_label, y_input) in zip(inputs, posisi):
-        statis.blit(f_label.render(box.label, True, HITAM), (x_dalam, kartu_y + y_label))
-        box.rect = pygame.Rect(x_dalam, kartu_y + y_input, lebar_dalam, t_input)
-    btn = pygame.Rect(x_dalam, kartu_y + y_btn, lebar_dalam, t_btn)
-
-    # Tulisan pindah halaman: bagian biru bisa diklik
-    tanya, ajakan = {
-        "login": ("Belum punya akun? ", "Silakan register!"),
-        "register": ("Sudah punya akun? ", "Masuk di sini"),
-        "lupa": ("Sudah ingat? ", "Masuk di sini"),
-    }[halaman]
-    lebar_tanya = f_status.size(tanya)[0]
-    lebar_ajakan, tinggi_ajakan = f_status.size(ajakan)
-    x_tanya = kartu.centerx - (lebar_tanya + lebar_ajakan) // 2
-    statis.blit(f_status.render(tanya, True, ABU_TEKS), (x_tanya, kartu_y + y_link))
-    link = pygame.Rect(x_tanya + lebar_tanya, kartu_y + y_link, lebar_ajakan, tinggi_ajakan)
-
-    link_lupa = pygame.Rect((0, 0), f_status.size("Lupa password?"))
-    link_lupa.topright = (x_dalam + lebar_dalam, kartu_y + y_lupa)
-    if not masuk:
-        link_lupa.size = (0, 0)  # tidak bisa diklik di halaman lain
-
-    # Sisi kiri
-    teks_x = margin_x
-    teks_w = min(g(600), kartu_x - teks_x - g(48))
-
-    f_logo = font(58 * s, True)
-    f_welcome = font(88 * s, True)
-    f_subjudul = font(22 * s, True)
-    f_isi = font(19 * s)
-    lh_sub = int(f_subjudul.get_linesize() * 1.25)
-    lh_isi = int(f_isi.get_linesize() * 1.3)
-    indent = g(18)
-
-    baris_sub = bungkus_teks(SUBJUDUL, f_subjudul, teks_w)
-    baris_isi = bungkus_teks(DESKRIPSI, f_isi, teks_w)
-    baris_inst = bungkus_teks(INSTRUKSI, f_isi, teks_w - indent)
-
-    h_logo = f_logo.get_height()
-    h_welcome = int(f_welcome.get_height() * 0.95)
-    tinggi_aksen = max(4, g(5))
-    total = (h_logo + g(30) + h_welcome + g(8) + tinggi_aksen + g(24)
-             + len(baris_sub) * lh_sub + g(20)
-             + len(baris_isi) * lh_isi + g(22)
-             + len(baris_inst) * lh_isi)
-    y = max(int(tinggi * 0.08), (tinggi - total) // 2)
-
-    logo_putih = buat_logo(f_logo, PUTIH)
-    logo_gelap = buat_logo(f_logo, BAYANGAN_TEKS)
-    logo_gelap.set_alpha(120)
-    statis.blit(logo_gelap, (teks_x + 2, y + 2))
-    statis.blit(logo_putih, (teks_x, y))
-    y += h_logo + g(30)
-
-    teks_bayangan(statis, JUDUL, f_welcome, PUTIH, (teks_x, y), offset=3)
-    y += h_welcome + g(8)
-
-    pygame.draw.rect(statis, BIRU_MUDA, (teks_x, y, g(84), tinggi_aksen), border_radius=g(3))
-    y += tinggi_aksen + g(24)
-
-    for baris in baris_sub:
-        teks_bayangan(statis, baris, f_subjudul, TEKS_SUB, (teks_x, y))
-        y += lh_sub
-    y += g(20)
-
-    for baris in baris_isi:
-        teks_bayangan(statis, baris, f_isi, TEKS_UTAMA, (teks_x, y))
-        y += lh_isi
-    y += g(22)
-
-    tinggi_inst = len(baris_inst) * lh_isi
-    pygame.draw.rect(statis, BIRU_MUDA, (teks_x, y + 2, max(3, g(4)), tinggi_inst - 4),
-                     border_radius=g(2))
-    for baris in baris_inst:
-        teks_bayangan(statis, baris, f_isi, PUTIH, (teks_x + indent, y))
-        y += lh_isi
-
-    f_hint = font(14 * s)
-    hint = ("Tekan F11 atau Esc untuk keluar dari layar penuh" if layar_penuh
-            else "Tekan F11 untuk layar penuh")
-    teks_bayangan(statis, hint, f_hint, (205, 218, 240),
-                  (teks_x, tinggi - g(28) - f_hint.get_height()), offset=1)
-
-    return SimpleNamespace(
-        s=s, statis=statis, btn=btn, f_btn=f_btn, f_status=f_status,
-        link=link, ajakan=ajakan, link_lupa=link_lupa,
-        status_pos=(x_dalam, kartu_y + y_status), status_w=lebar_dalam,
-    )
+    for i, box in enumerate(inputs):
+        if daftar and i == 3:
+            y += g(82)
+        posisi.append((y, y+g(19)))
+        y += g(62 if ringkas else 86)
+    y_btn = y+g(4)
+    y_link = y_btn+g(53)
+    y_status = y_link+g(25 if ringkas else 54)
+    ch = y_status+g(53)
+    cx = lebar - int(lebar*.06) - cw
+    cy = max(5,(tinggi-ch)//2)
+    card = pygame.Rect(cx,cy,cw,ch)
+    pygame.draw.rect(statis, PUTIH, card, border_radius=g(22))
+    x = cx+pad; w = cw-2*pad
+    judul = "Register" if daftar else "Reset Password" if reset else "Sign in"
+    statis.blit(font(34*s,True).render(judul,True,BIRU_ITB),(x,cy+pad))
+    statis.blit(f_status.render("Buat akun mahasiswa ITB" if daftar else "Cocokkan data akun yang terdaftar" if reset else "Masuk dengan NIM dan password",True,ABU_TEKS),(x,cy+pad+g(40)))
+    for box,(yl,yi) in zip(inputs,posisi):
+        statis.blit(f_label.render(box.label,True,HITAM),(x,cy+yl))
+        box.rect=pygame.Rect(x,cy+yi,w,g(37 if ringkas else 48))
+    ktm = pygame.Rect(x,cy+posisi[3][0]-g(61),w,g(50)) if daftar else pygame.Rect(0,0,0,0)
+    if daftar:
+        statis.blit(f_label.render("Foto KTM ITB (wajib, JPG/PNG maks. 5 MB)",True,HITAM),(x,ktm.y-g(20)))
+    btn=pygame.Rect(x,cy+y_btn,w,g(44))
+    ajakan="Sudah punya akun? Masuk di sini" if daftar else "Kembali ke halaman login" if reset else "Belum punya akun? Silakan register!"
+    link=pygame.Rect(x,cy+y_link,*f_status.size(ajakan))
+    reset_link=pygame.Rect(x,cy+y_link+g(26),*f_status.size("Lupa password?")) if halaman=="login" else pygame.Rect(0,0,0,0)
+    lx=int(lebar*.06); lw=max(g(100),cx-lx-g(30)); ly=int(tinggi*.29)
+    logo=buat_logo(font(56*s,True),PUTIH); statis.blit(logo,(lx,ly)); ly+=logo.get_height()+g(24)
+    f=font(68*s,True); statis.blit(f.render(JUDUL,True,PUTIH),(lx,ly)); ly+=f.get_height()+g(12)
+    for teks in (SUBJUDUL,DESKRIPSI,INSTRUKSI):
+        f=font(20*s)
+        for baris in bungkus_teks(teks,f,lw):
+            statis.blit(f.render(baris,True,PUTIH),(lx,ly)); ly+=f.get_linesize()
+        ly+=g(18)
+    return SimpleNamespace(s=s,statis=statis,btn=btn,link=link,reset_link=reset_link,ajakan=ajakan,ktm=ktm,
+        f_btn=f_btn,f_status=f_status,status_pos=(x,cy+y_status),status_w=w)
 
 
-# ----------------------------------------------------------------------------
-# PROGRAM LOGIN
-# ----------------------------------------------------------------------------
+def pilih_ktm():
+    import tkinter as tk
+    from tkinter import filedialog
+    root=tk.Tk(); root.withdraw()
+    try:
+        root.attributes("-topmost",True)
+        return filedialog.askopenfilename(title="Pilih foto KTM",filetypes=[("JPG/PNG","*.jpg *.jpeg *.png")])
+    finally:
+        root.destroy()
+
+
 def main():
-    layar = pygame.display.set_mode(UKURAN_JENDELA, pygame.RESIZABLE)
-    foto = muat_foto()
-
-    login_nim = InputBox("NIM", "Masukkan NIM (cth: 19626166)")
-    login_pw = InputBox("Password", "Masukkan password", rahasia=True)
-    reg_nama = InputBox("Nama", "Masukkan Nama Lengkap")
-    reg_nim = InputBox("NIM", "Masukkan NIM (cth: 19626166)")
-    reg_kontak = InputBox("Kontak", "No. HP / WhatsApp")
-    reg_pw = InputBox("Password", f"Minimal {MIN_PASSWORD} karakter", rahasia=True)
-    reg_konfirmasi = InputBox("Konfirmasi Password", "Ulangi password", rahasia=True)
-    lupa_nim = InputBox("NIM", "Masukkan NIM terdaftar")
-    lupa_kontak = InputBox("Kontak", "Kontak saat register")
-    lupa_pw = InputBox("Password Baru", f"Minimal {MIN_PASSWORD} karakter", rahasia=True)
-    lupa_konfirmasi = InputBox("Konfirmasi Password", "Ulangi password baru", rahasia=True)
-    percobaan = {"gagal": 0, "sampai": 0.0}
-    form = {
-        "lupa": [lupa_nim, lupa_kontak, lupa_pw, lupa_konfirmasi],
-        "login": [login_nim, login_pw],
-        "register": [reg_nama, reg_nim, reg_kontak, reg_pw, reg_konfirmasi],
-    }
-    halaman = "login"
-    login_nim.active = True
-
-    layar_penuh = False
-    ukuran_jendela = UKURAN_JENDELA
-    kunci_tata = None
-    tata = None
-    status = {"teks": "", "warna": BIRU_AKSEN}
-
-    def ganti_layar_penuh():
-        nonlocal layar_penuh
-        layar_penuh = not layar_penuh
-        if layar_penuh:
-            pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
-        else:
-            pygame.display.set_mode(ukuran_jendela, pygame.RESIZABLE)
-
-    def pindah(tujuan, pesan="", warna=BIRU_AKSEN):
-        nonlocal halaman, kunci_tata
-        halaman = tujuan
-        for daftar_box in form.values():
-            for box in daftar_box:
-                box.text = ""
-                box.active = False
-        form[tujuan][0].active = True
-        status["teks"], status["warna"] = pesan, warna
-        kunci_tata = None
-        judul = {"login": "Login Menu", "register": "Register", "lupa": "Lupa Password"}
-        pygame.display.set_caption("TemuIn - " + judul[tujuan])
-
-    def tampilkan_error(pesan):
-        status["teks"], status["warna"] = pesan, MERAH
-
-    def proses_login():
-        nim, password = login_nim.text.strip(), login_pw.text
-        if not (nim and password):
-            tampilkan_error("Harap isi NIM dan password terlebih dahulu.")
-            return
+    layar=pygame.display.set_mode(UKURAN_JENDELA,pygame.RESIZABLE)
+    foto=muat_foto()
+    form={"login":[InputBox("NIM","8 digit NIM"),InputBox("Password","Password",True)],
+          "register":[InputBox("Nama Lengkap","Nama lengkap"),InputBox("NIM","8 digit NIM"),
+              InputBox("WhatsApp (+62)","81729378277"),InputBox("Password",f"Minimal {MIN_PASSWORD} karakter",True),
+              InputBox("Konfirmasi Password","Ulangi password",True)],
+          "reset":[InputBox("NIM","8 digit NIM"),InputBox("Nama Lengkap","Sesuai akun terdaftar"),
+              InputBox("WhatsApp (+62)","81729378277"),
+              InputBox("Password Baru",f"Minimal {MIN_PASSWORD} karakter",True),
+              InputBox("Konfirmasi Password Baru","Ulangi password baru",True)]}
+    halaman="login"; penuh=False; ukuran_jendela=UKURAN_JENDELA; kunci=None; pesan=""; warna=MERAH
+    path_ktm=""; preview=None; form[halaman][0].active=True
+    def pindah(tujuan,info=""):
+        nonlocal halaman,kunci,pesan,warna,path_ktm,preview
+        halaman=tujuan; kunci=None; pesan=info; warna=HIJAU; path_ktm=""; preview=None
+        pygame.display.set_caption("TemuIn - " + ("Register" if tujuan=="register" else "Reset Password" if tujuan=="reset" else "Login Menu"))
+        for boxes in form.values():
+            for b in boxes: b.text=""; b.active=False
+        form[halaman][0].active=True
+    def set_ktm(path):
+        nonlocal path_ktm,preview,pesan,warna
+        if not path: return
         try:
-            if nim not in muat_akun():  # bukan salah password, jadi tidak dihitung
-                tampilkan_error(NIM_BELUM_ADA)
-                return
-            data = cek_login(nim, password)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            tampilkan_error("Data akun (akun.json) tidak bisa dibaca.")
-            return
-        if data is None:
-            tampilkan_error(catat_gagal(percobaan, time.monotonic(), "NIM atau password salah."))
-            return
-        percobaan["gagal"] = 0
-        login_pw.text = ""
-        # Pindah ke file terpisah temuin_main.py
-        from temuin_main import jalankan_main_menu
-        hasil = jalankan_main_menu(layar, data["nama"], nim, layar_penuh)
-        if hasil == "LOGOUT":
-            pindah("login", "Anda telah keluar dari sesi.")
-
-    def proses_register():
-        nim = reg_nim.text.strip()
-        try:
-            error = daftar_akun(reg_nama.text.strip(), nim, reg_kontak.text.strip(),
-                                reg_pw.text, reg_konfirmasi.text)
-        except (OSError, ValueError, TypeError):
-            error = "Gagal membaca/menyimpan akun.json."
-        if error:
-            tampilkan_error(error)
-            return
-        pindah("login", "Registrasi berhasil! Silakan masuk.", HIJAU)
-        login_nim.text = nim
-        login_nim.active, login_pw.active = False, True
-
-    def proses_lupa():
-        nim = lupa_nim.text.strip()
-        try:
-            error = reset_password(nim, lupa_kontak.text.strip(),
-                                   lupa_pw.text, lupa_konfirmasi.text)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            error = "Gagal membaca/menyimpan akun.json."
-        if error == SALAH_IDENTITAS:
-            error = catat_gagal(percobaan, time.monotonic(), error)
-        if error:
-            tampilkan_error(error)
-            return
-        percobaan["gagal"] = 0
-        pindah("login", "Password berhasil diubah. Silakan masuk.", HIJAU)
-        login_nim.text = nim
-        login_nim.active, login_pw.active = False, True
-
+            from temuin_ktm import proses_gambar_ktm
+            import tempfile
+            with tempfile.TemporaryDirectory() as tmp:
+                nama=proses_gambar_ktm(path,tmp)
+                preview=pygame.image.load(os.path.join(tmp,nama)).convert()
+            path_ktm=path; pesan="Foto KTM dipilih."; warna=HIJAU
+        except (KesalahanAuth,OSError,ValueError,pygame.error) as e:
+            path_ktm=""; preview=None; pesan=str(e); warna=MERAH
     def kirim():
-        sisa = sisa_kunci(percobaan, time.monotonic())
-        if sisa and halaman != "register":
-            return  # hitung mundur sudah tampil di layar
-        {"login": proses_login, "register": proses_register, "lupa": proses_lupa}[halaman]()
-
-    while True:
-        layar = pygame.display.get_surface()
-        ukuran = layar.get_size()
-
-        if not layar_penuh and (ukuran[0] < UKURAN_MINIMUM[0] or ukuran[1] < UKURAN_MINIMUM[1]):
-            ukuran = (max(ukuran[0], UKURAN_MINIMUM[0]), max(ukuran[1], UKURAN_MINIMUM[1]))
-            layar = pygame.display.set_mode(ukuran, pygame.RESIZABLE)
-        if not layar_penuh:
-            ukuran_jendela = ukuran
-
-        if (ukuran, layar_penuh, halaman) != kunci_tata:
-            tata = susun(ukuran[0], ukuran[1], layar_penuh, foto, halaman, form[halaman])
-            kunci_tata = (ukuran, layar_penuh, halaman)
-
-        mouse_pos = pygame.mouse.get_pos()
-
-        for event in pygame.event.get():
-            if event.type == pygame.QUIT:
-                pygame.quit()
-                sys.exit()
-
-            if event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_F11:
-                    ganti_layar_penuh()
-                    continue
-                if event.key == pygame.K_ESCAPE and layar_penuh:
-                    ganti_layar_penuh()
-                    continue
-
-            inputs = form[halaman]
-            for box in inputs:
-                box.handle_event(event)
-
-            if event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_TAB:
-                    idx = next((i for i, b in enumerate(inputs) if b.active), -1)
-                    for b in inputs:
-                        b.active = False
-                    inputs[(idx + 1) % len(inputs)].active = True
-                elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
-                    kirim()
-
-            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                if tata.btn.collidepoint(event.pos):
-                    kirim()
-                elif tata.link.collidepoint(event.pos):
-                    pindah("register" if halaman == "login" else "login")
-                elif tata.link_lupa.collidepoint(event.pos):
-                    pindah("lupa")
-                elif (halaman == "login" and status["teks"] == NIM_BELUM_ADA
-                      and not sisa_kunci(percobaan, time.monotonic())
-                      and pygame.Rect(tata.status_pos,
-                                      (tata.status_w, 2 * tata.f_status.get_linesize())
-                                      ).collidepoint(event.pos)):
-                    nim = login_nim.text.strip()
-                    pindah("register")
-                    reg_nim.text = nim
-
-            if kunci_tata is None:
-                break  # halaman berubah, susun ulang dulu
-
-        if kunci_tata is None:
-            continue
-
-        layar.blit(tata.statis, (0, 0))
-        for box in form[halaman]:
-            box.draw(layar, tata.s)
-
-        hover = tata.btn.collidepoint(mouse_pos)
-        if hover and pygame.mouse.get_pressed()[0]:
-            warna_btn = BIRU_TEKAN
-        else:
-            warna_btn = BIRU_HOVER if hover else BIRU_AKSEN
-        pygame.draw.rect(layar, warna_btn, tata.btn, border_radius=int(12 * tata.s))
-        teks_btn = tata.f_btn.render({"login": "Masuk", "register": "Daftar", "lupa": "Ubah Password"}[halaman], True, PUTIH)
-        layar.blit(teks_btn, (tata.btn.centerx - teks_btn.get_width() // 2,
-                              tata.btn.centery - teks_btn.get_height() // 2))
-
-        warna_link = BIRU_HOVER if tata.link.collidepoint(mouse_pos) else BIRU_AKSEN
-        layar.blit(tata.f_status.render(tata.ajakan, True, warna_link), tata.link.topleft)
-        pygame.draw.line(layar, warna_link, (tata.link.left, tata.link.bottom - 1),
-                         (tata.link.right, tata.link.bottom - 1))
-
-        if halaman == "login":
-            warna_lupa = BIRU_HOVER if tata.link_lupa.collidepoint(mouse_pos) else BIRU_AKSEN
-            layar.blit(tata.f_status.render("Lupa password?", True, warna_lupa),
-                       tata.link_lupa.topleft)
-
-        # Hitung mundur diperbarui tiap frame selama terkunci
-        if percobaan["sampai"] and halaman != "register":
-            sisa = sisa_kunci(percobaan, time.monotonic())
-            if sisa:
-                status["teks"], status["warna"] = pesan_kunci(sisa), MERAH
+        nonlocal pesan,warna,kunci,layar
+        try:
+            vals=[b.text for b in form[halaman]]
+            if halaman=="register":
+                if not path_ktm: raise KesalahanAuth("Upload foto KTM terlebih dahulu.")
+                if not vals[2].startswith("8"): raise KesalahanAuth("Nomor WhatsApp harus diawali 8 setelah +62.")
+                layanan_auth().daftar_akun(*vals,path_ktm)
+                pindah("login","Registrasi berhasil. Silakan masuk.")
+            elif halaman=="reset":
+                if not vals[2].isascii() or not vals[2].isdigit() or not vals[2].startswith("8"):
+                    raise KesalahanAuth("Isi nomor setelah +62, contoh: 81729378277.")
+                layanan_auth().reset_password(*vals)
+                pindah("login","Password berhasil diubah. Silakan masuk.")
             else:
-                percobaan["sampai"] = 0.0
-                status["teks"], status["warna"] = "Silakan coba lagi.", BIRU_AKSEN
-
-        if status["teks"]:
-            baris = bungkus_teks(status["teks"], tata.f_status, tata.status_w)[:2]
-            sx, sy = tata.status_pos
-            for i, b in enumerate(baris):
-                b = potong_teks(b, tata.f_status, tata.status_w)
-                layar.blit(tata.f_status.render(b, True, status["warna"]),
-                           (sx, sy + i * tata.f_status.get_linesize()))
-
-        pygame.display.flip()
-        CLOCK.tick(60)
+                akun=layanan_auth().masuk(*vals)
+                form["login"][1].text=""
+                from temuin_main import jalankan_main_menu
+                try:
+                    jalankan_main_menu(layar,akun.nama,akun.nim,penuh,sesi_token=akun.sesi_token)
+                finally:
+                    layanan_auth().keluar(akun.sesi_token)
+                pindah("login","Anda telah keluar.")
+                layar=pygame.display.get_surface()
+        except (KesalahanAuth,KesalahanData,OSError,ValueError) as e:
+            pesan=str(e); warna=MERAH
+    while True:
+        layar=pygame.display.get_surface(); ukuran=layar.get_size()
+        if not penuh and (ukuran[0]<UKURAN_MINIMUM[0] or ukuran[1]<UKURAN_MINIMUM[1]):
+            ukuran=(max(ukuran[0],UKURAN_MINIMUM[0]),max(ukuran[1],UKURAN_MINIMUM[1])); layar=pygame.display.set_mode(ukuran,pygame.RESIZABLE)
+        if not penuh: ukuran_jendela=ukuran
+        if kunci!=(ukuran,penuh,halaman):
+            tata=susun(*ukuran,penuh,foto,halaman,form[halaman]); kunci=(ukuran,penuh,halaman)
+        for event in pygame.event.get():
+            if event.type==pygame.QUIT: pygame.quit(); return
+            if event.type==pygame.KEYDOWN and (event.key==pygame.K_F11 or (event.key==pygame.K_ESCAPE and penuh)):
+                penuh=not penuh; pygame.display.set_mode((0,0) if penuh else ukuran_jendela,pygame.FULLSCREEN if penuh else pygame.RESIZABLE); kunci=None; break
+            if event.type==pygame.DROPFILE and halaman=="register": set_ktm(event.file); continue
+            inputs=form[halaman]
+            for box in inputs: box.handle_event(event)
+            if event.type==pygame.KEYDOWN:
+                if event.key==pygame.K_TAB:
+                    idx=next((i for i,b in enumerate(inputs) if b.active),-1)
+                    for b in inputs: b.active=False
+                    inputs[(idx+1)%len(inputs)].active=True
+                elif event.key in (pygame.K_RETURN,pygame.K_KP_ENTER): kirim()
+            if event.type==pygame.MOUSEBUTTONDOWN and event.button==1:
+                if tata.ktm.collidepoint(event.pos):
+                    try: set_ktm(pilih_ktm())
+                    except Exception: pesan="Dialog tidak tersedia. Seret foto ke jendela."; warna=MERAH
+                elif tata.btn.collidepoint(event.pos): kirim()
+                elif tata.link.collidepoint(event.pos): pindah("register" if halaman=="login" else "login")
+                elif tata.reset_link.collidepoint(event.pos): pindah("reset")
+            if kunci is None: break
+        if kunci is None: continue
+        layar.blit(tata.statis,(0,0))
+        for box in form[halaman]: box.draw(layar,tata.s)
+        def tombol(rect,teks):
+            pygame.draw.rect(layar,BIRU_HOVER if rect.collidepoint(pygame.mouse.get_pos()) else BIRU_AKSEN,rect,border_radius=8)
+            txt=tata.f_btn.render(teks,True,PUTIH); layar.blit(txt,txt.get_rect(center=rect.center))
+        if halaman=="register":
+            tombol(tata.ktm,"Ganti foto KTM" if path_ktm else "Pilih / seret foto KTM")
+            if preview:
+                img=preview.copy(); factor=min(55/img.get_width(),(tata.ktm.h-6)/img.get_height()); img=pygame.transform.smoothscale(img,(max(1,int(img.get_width()*factor)),max(1,int(img.get_height()*factor))))
+                layar.blit(img,(tata.ktm.x+4,tata.ktm.centery-img.get_height()//2))
+        tombol(tata.btn,"Daftar" if halaman=="register" else "Ubah Password" if halaman=="reset" else "Masuk")
+        layar.blit(tata.f_status.render(tata.ajakan,True,BIRU_AKSEN),tata.link.topleft)
+        if halaman=="login":
+            layar.blit(tata.f_status.render("Lupa password?",True,BIRU_AKSEN),tata.reset_link.topleft)
+        for i,b in enumerate(bungkus_teks(pesan,tata.f_status,tata.status_w)[:3]):
+            layar.blit(tata.f_status.render(b,True,warna),(tata.status_pos[0],tata.status_pos[1]+i*tata.f_status.get_linesize()))
+        pygame.display.flip(); CLOCK.tick(60)
 
 
 if __name__ == "__main__":
