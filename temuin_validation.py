@@ -11,7 +11,7 @@ import re
 import unicodedata
 
 PANJANG_NIM = 8
-MIN_PASSWORD = 15
+MIN_PASSWORD = 8
 MAKS_PASSWORD = 128
 MAKS_NAMA = 100
 MAKS_EMAIL = 254
@@ -141,7 +141,7 @@ def validasi_email(email: str) -> str | None:
 
 
 def validasi_password(password: str, konfirmasi: str) -> str | None:
-    """Password baru minimal 15 karakter dan harus sama dengan konfirmasi."""
+    """Password baru minimal MIN_PASSWORD karakter dan harus sama dengan konfirmasi."""
     sandi = password or ""
     if len(sandi) < MIN_PASSWORD:
         return f"Password minimal {MIN_PASSWORD} karakter."

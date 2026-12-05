@@ -1,38 +1,11 @@
-"""Klaim barang temuan dan manajemen transaksi - Phase 4.
-
-Tanpa Pygame agar mudah diuji. Semua aturan hak akses ada di sini.
-
-Alur klaim barang temuan::
-
-    DIAJUKAN --(penemu/petugas setuju)--> DISETUJUI (siap diambil)
-    DIAJUKAN --(penemu/petugas tolak)---> DITOLAK
-    DISETUJUI: klaiman klik "Saya Sudah Mengambil Barang"
-               lalu penemu/petugas klik "Tandai Sudah Diambil Pemilik"
-               --> SELESAI (laporan ikut "Selesai")
-    SELESAI --(siapa pun yang terlibat ajukan, dengan alasan)--> PEMBATALAN_DIAJUKAN
-    PEMBATALAN_DIAJUKAN --(penemu/petugas konfirmasi barang kembali)--> DIBATALKAN
-                          (laporan dibuka lagi "Aktif"; riwayat tetap ada)
-
-Identitas:
-* Kepemilikan laporan hanya lewat ``owner_account_id`` (UUID4 akun). NIM
-  tidak pernah dipakai untuk menentukan pemilik, sehingga akun baru dengan
-  NIM yang pernah dilepas tidak mewarisi laporan lama.
-* Laporan lama tanpa ``owner_account_id`` tidak punya pemilik otomatis;
-  admin dapat menghubungkannya secara manual.
-
-Penyimpanan:
-* Laporan tetap di ``pelaporan.csv`` / ``pengaduan.csv`` (semua kolom lama
-  dan tambahan dipertahankan).
-* Klaim, bukti kepemilikan, dan penugasan petugas berada di ``private/``
-  (diabaikan Git).
-* Setiap perubahan beberapa file dibungkus ``TransaksiBerkas`` sehingga
-  gagal di tengah jalan tidak meninggalkan data setengah jadi.
-"""
-
+"""Konfirmasi pengambilan oleh penemu dan pengambil, dengan bukti foto privat."""
 from __future__ import annotations
 
 import os
 import uuid
+from urllib.parse import urlencode
+from temuin_validation import normalisasi_telepon
+from temuin_ktm import proses_gambar_ktm
 
 from temuin_auth import AkunTidakDitemukan, LayananAuth, _baca_json, _tulis_json_atomic
 from temuin_ktm import (
@@ -77,7 +50,10 @@ DISETUJUI = "DISETUJUI"
 SELESAI = "SELESAI"
 PEMBATALAN_DIAJUKAN = "PEMBATALAN_DIAJUKAN"
 DIBATALKAN = "DIBATALKAN"
-STATUS_BERHASIL = (DISETUJUI, SELESAI, PEMBATALAN_DIAJUKAN)  # menahan barang
+MENUNGGU_PENGEMBALIAN = "MENUNGGU_PENGEMBALIAN"
+BUKTI_PENGEMBALIAN_DIAJUKAN = "BUKTI_PENGEMBALIAN_DIAJUKAN"
+STATUS_PEMBATALAN = (PEMBATALAN_DIAJUKAN, MENUNGGU_PENGEMBALIAN, BUKTI_PENGEMBALIAN_DIAJUKAN)
+STATUS_BERHASIL = (DISETUJUI, SELESAI) + STATUS_PEMBATALAN  # menahan barang
 
 MIN_BUKTI = 20
 MIN_ALASAN = 5
@@ -121,7 +97,8 @@ class LayananKlaim:
         self.path_temuan = os.path.join(folder_data, "pelaporan.csv")
         self.path_aduan = os.path.join(folder_data, "pengaduan.csv")
         self.path_klaim = os.path.join(folder_privat, "klaim.json")
-        self.path_petugas = os.path.join(folder_privat, "petugas.json")
+        self.folder_bukti = os.path.join(folder_privat, "bukti_pengambilan")
+        self.folder_bukti_kembali = os.path.join(folder_privat, "bukti_pengembalian")
         self.path_log = os.path.join(folder_data, "runtime", "activity_log.csv")
         self.path_jurnal = os.path.join(folder_data, "runtime", "transaksi.jurnal")
         # Transaksi yang terputus (mis. program ditutup paksa) dipulihkan dulu.
@@ -149,13 +126,6 @@ class LayananKlaim:
         data.setdefault("klaim", {})
         return data
 
-    def _baca_petugas(self) -> dict:
-        if not os.path.isfile(self.path_petugas):
-            return {"versi": 1, "petugas": {}}
-        data = _baca_json(self.path_petugas, "Data petugas tidak bisa dibaca.")
-        data.setdefault("petugas", {})
-        return data
-
     def _transaksi(self, *paths):
         return TransaksiBerkas(self.path_jurnal, list(paths) + [self.path_log])
 
@@ -173,6 +143,8 @@ class LayananKlaim:
         akun = self.auth._muat().get(nim)
         if not isinstance(akun, dict) or not akun.get("account_id"):
             raise AkunTidakDitemukan("Akun tidak ditemukan. Silakan masuk kembali.")
+        if not boleh_klaim_barang(akun):
+            raise TidakBerwenang("Akun tidak dapat melakukan transaksi.")
         return dict(akun, nim=nim)
 
     def _akun_by_id(self, account_id: str) -> tuple[str, dict] | tuple[None, None]:
@@ -181,18 +153,8 @@ class LayananKlaim:
                 return nim, akun
         return None, None
 
-    def lokasi_petugas(self, account_id: str) -> list[str]:
-        catatan = self._baca_petugas()["petugas"].get(account_id)
-        return list(catatan.get("lokasi", [])) if isinstance(catatan, dict) else []
-
-    def _peran(self, account_id: str, laporan: dict) -> str | None:
-        """'penemu' (pemilik laporan), 'petugas' (lokasi penitipan), atau None."""
-        if laporan.get("owner_account_id") and laporan.get("owner_account_id") == account_id:
-            return "penemu"
-        lok = deteksi_lokasi(laporan.get("loc_pick", ""))
-        if lok and lok["id"] in self.lokasi_petugas(account_id):
-            return "petugas"
-        return None
+    def _peran(self, account_id, laporan):
+        return "penemu" if laporan.get("owner_account_id") == account_id else None
 
     def _cari_laporan(self, daftar: list[dict], report_id: str) -> dict:
         for item in daftar:
@@ -242,8 +204,7 @@ class LayananKlaim:
                 "owner_account_id": akun["account_id"],
                 "transaksi_id": "",
             })
-            if not baru.get("kontak"):
-                baru["kontak"] = str(akun.get("kontak") or "-")
+            baru["kontak"] = str(akun.get("kontak") or "-")
             ext = str(isi.get("ekstensi_foto") or ".jpg").lower()
             if ext not in (".jpg", ".jpeg", ".png"):
                 ext = ".jpg"
@@ -279,105 +240,85 @@ class LayananKlaim:
                 self._log(akun["account_id"], "STATUS_ADUAN", "Aduan", item["ID"],
                           f"{dari} -> {ke}. {alasan}".strip())
 
-    def hubungkan_laporan_lama(
-        self, admin_nim: str, sesi_token: str, tipe: str, report_id: str, nim_pemilik: str
-    ) -> None:
-        """Admin menghubungkan laporan lama (tanpa owner) ke akun tertentu secara manual."""
-        with self.auth._kunci:
-            self.ktm._admin(admin_nim, sesi_token)
-            akun = self.auth._muat().get((nim_pemilik or "").strip())
-            if not isinstance(akun, dict) or not akun.get("account_id"):
-                raise AkunTidakDitemukan("Akun tujuan belum punya account_id (belum pernah login).")
-            daftar = self._baca_laporan(tipe)
-            item = self._cari_laporan(daftar, report_id)
-            if item.get("owner_account_id"):
-                raise StatusTidakSesuai("Laporan ini sudah punya pemilik.")
-            item["owner_account_id"] = akun["account_id"]
-            path = self.path_temuan if tipe == "Temuan" else self.path_aduan
-            with self._transaksi(path):
-                self._tulis_laporan(tipe, daftar)
-                self._log(admin_nim.strip(), "LAPORAN_LAMA_DIHUBUNGKAN", tipe, item["ID"],
-                          akun["account_id"])
-
-    # ------------------------------------------------------------------
-    # Petugas penitipan (diatur admin)
-    # ------------------------------------------------------------------
-    def tetapkan_petugas(
-        self, admin_nim: str, sesi_token: str, nim_petugas: str, lokasi_ids: list[str]
-    ) -> None:
-        valid = {lok["id"] for lok in LOKASI_PETA}
-        lokasi_ids = sorted({str(x).strip() for x in lokasi_ids if str(x).strip()})
-        if not lokasi_ids or any(x not in valid for x in lokasi_ids):
-            raise KesalahanKTM("Lokasi penitipan tidak valid.")
-        with self.auth._kunci:
-            self.ktm._admin(admin_nim, sesi_token)
-            akun = self.auth._muat().get((nim_petugas or "").strip())
-            if not isinstance(akun, dict) or not akun.get("account_id"):
-                raise AkunTidakDitemukan("Akun petugas belum ada atau belum pernah login.")
-            if akun.get("role") == "admin":
-                raise TidakBerwenang("Akun admin tidak dijadikan petugas.")
-            data = self._baca_petugas()
-            data["petugas"][akun["account_id"]] = {
-                "lokasi": lokasi_ids, "oleh": admin_nim.strip(), "waktu": sekarang_iso(),
-            }
-            with self._transaksi(self.path_petugas):
-                _tulis_json_atomic(self.path_petugas, data)
-                self._log(admin_nim.strip(), "PETUGAS_DITETAPKAN", "akun", akun["account_id"],
-                          ",".join(lokasi_ids))
-
-    def cabut_petugas(self, admin_nim: str, sesi_token: str, nim_petugas: str) -> None:
-        with self.auth._kunci:
-            self.ktm._admin(admin_nim, sesi_token)
-            akun = self.auth._muat().get((nim_petugas or "").strip()) or {}
-            data = self._baca_petugas()
-            if data["petugas"].pop(akun.get("account_id", ""), None) is None:
-                raise StatusTidakSesuai("Akun ini bukan petugas.")
-            with self._transaksi(self.path_petugas):
-                _tulis_json_atomic(self.path_petugas, data)
-                self._log(admin_nim.strip(), "PETUGAS_DICABUT", "akun", akun["account_id"])
-
-    # ------------------------------------------------------------------
-    # Klaim
-    # ------------------------------------------------------------------
-    def ajukan_klaim(self, nim: str, sesi_token: str, report_id: str, bukti: str) -> str:
-        bukti = self._wajib_teks(bukti, MIN_BUKTI, "Bukti kepemilikan")
+    def ajukan_klaim(self, nim, sesi_token, report_id, bukti, path_foto):
+        """B sudah mengambil barang; ajukan bukti, tanpa menyembunyikan laporan."""
+        bukti = str(bukti or "").strip()[:500]
         with self.auth._kunci:
             akun = self._aktor(nim, sesi_token)
-            if not boleh_klaim_barang(akun):
-                raise TidakBerwenang(
-                    "Klaim hanya untuk mahasiswa dengan email dan KTM terverifikasi."
-                )
-            temuan = self._baca_laporan("Temuan")
-            item = self._cari_laporan(temuan, report_id)
-            if item.get("owner_account_id") == akun["account_id"] or (
-                not item.get("owner_account_id") and item.get("nim") == akun["nim"]
-            ):
-                raise TidakBerwenang("Anda tidak dapat mengklaim laporan temuan Anda sendiri.")
-            if (item.get("status") or LAPORAN_AKTIF) != LAPORAN_AKTIF:
-                raise StatusTidakSesuai("Barang ini sedang dalam proses atau sudah diambil.")
+            alasan = self.status_publik_klaim(nim, sesi_token, report_id)
+            if alasan:
+                raise StatusTidakSesuai(alasan)
+            item = self._cari_laporan(self._baca_laporan("Temuan"), report_id)
             data = self._baca_klaim()
-            for k in data["klaim"].values():
-                if (k["report_id"] == item["ID"] and k["claimant_account_id"] == akun["account_id"]
-                        and k["status"] in (DIAJUKAN,) + STATUS_BERHASIL):
-                    raise StatusTidakSesuai("Anda sudah punya klaim aktif untuk barang ini.")
-            klaim_id = str(uuid.uuid4())
-            waktu = sekarang_iso()
-            data["klaim"][klaim_id] = {
-                "id": klaim_id,
-                "report_id": item["ID"],
-                "claimant_account_id": akun["account_id"],
-                "finder_account_id": item.get("owner_account_id", ""),
-                "bukti": bukti,
-                "status": DIAJUKAN,
-                "dibuat": waktu,
-                "diperbarui": waktu,
-                "riwayat": [{"waktu": waktu, "dari": "", "ke": DIAJUKAN,
-                             "oleh": akun["account_id"], "catatan": ""}],
-            }
-            with self._transaksi(self.path_klaim):
-                _tulis_json_atomic(self.path_klaim, data)
-                self._log(akun["account_id"], "KLAIM_DIAJUKAN", "klaim", klaim_id, item["ID"])
-        return klaim_id
+            ident = str(uuid.uuid4()); waktu = sekarang_iso()
+            foto = proses_gambar_ktm(path_foto, self.folder_bukti)
+            klaim = {"id": ident, "report_id": item["ID"], "claimant_account_id": akun["account_id"],
+                     "finder_account_id": item["owner_account_id"], "bukti": bukti, "foto_bukti": foto,
+                     "status": DIAJUKAN, "lokasi_penitipan_awal": item.get("loc_pick", ""), "klaiman_ambil": waktu, "dibuat": waktu, "diperbarui": waktu,
+                     "riwayat": [{"waktu": waktu, "dari": "", "ke": DIAJUKAN, "oleh": akun["account_id"], "catatan": "Bukti pengambilan diajukan"}]}
+            data["klaim"][ident] = klaim
+            try:
+                with self._transaksi(self.path_klaim):
+                    _tulis_json_atomic(self.path_klaim, data)
+                    self._log(akun["account_id"], "BUKTI_DIAJUKAN", "klaim", ident, item["ID"])
+            except Exception:
+                try: os.remove(os.path.join(self.folder_bukti, foto))
+                except OSError: pass
+                raise
+            return ident
+
+    def tarik_klaim(self, nim, sesi_token, klaim_id):
+        with self.auth._kunci:
+            akun, data, klaim, temuan, laporan, peran = self._siapkan_aksi(nim, sesi_token, klaim_id)
+            if peran != "klaiman" or klaim["status"] not in (DIAJUKAN, DISETUJUI):
+                raise TidakBerwenang("Hanya pengaju permintaan aktif yang dapat menariknya.")
+            if klaim["status"] == DISETUJUI and laporan.get("transaksi_id") == klaim_id:
+                laporan["status"] = LAPORAN_AKTIF; laporan["transaksi_id"] = ""
+            self._transisi(klaim, DIBATALKAN, akun["account_id"], "Permintaan ditarik pengambil")
+            self._simpan_klaim_dan_laporan(akun,data,temuan,"PERMINTAAN_DITARIK",klaim)
+
+    def tautan_whatsapp(self, nim, sesi_token, klaim_id):
+        with self.auth._kunci:
+            akun, _, klaim, _, laporan, peran = self._siapkan_aksi(nim, sesi_token, klaim_id)
+            if peran != "klaiman" or klaim["status"] not in (DIAJUKAN, BUKTI_PENGEMBALIAN_DIAJUKAN):
+                raise TidakBerwenang("WhatsApp hanya tersedia untuk pengaju permintaan aktif.")
+            _, penemu = self._akun_by_id(laporan.get("owner_account_id"))
+            nomor = normalisasi_telepon(str((penemu or {}).get("kontak") or ""))
+            if not nomor:
+                raise KesalahanKTM("Nomor WhatsApp penemu tidak tersedia.")
+            pesan = (f"Halo, saya {akun.get('nama','')} dari TemuIn. Barang {laporan.get('keyword','')} "
+                     f"(ID {laporan['ID']}) sudah saya ambil. Mohon periksa bukti dan konfirmasi pengambilan di TemuIn. Terima kasih.")
+            if klaim["status"] == BUKTI_PENGEMBALIAN_DIAJUKAN:
+                pesan = (f"Halo, saya {akun.get('nama','')} dari TemuIn. Barang {laporan.get('keyword','')} "
+                         f"(ID {laporan['ID']}) sudah saya kembalikan ke {self._lokasi_kembali(klaim, laporan)}. "
+                         "Mohon periksa bukti pengembalian di TemuIn. Terima kasih.")
+            return "https://wa.me/" + nomor[1:] + "?" + urlencode({"text": pesan})
+
+    def tautan_whatsapp_lama(self, nim, sesi_token, report_id):
+        """Kontak laporan lama saja; tidak mencatat klaim atau mengubah status."""
+        with self.auth._kunci:
+            akun = self._aktor(nim, sesi_token)
+            item = self._cari_laporan(self._baca_laporan("Temuan"), report_id)
+            if item.get("owner_account_id") or self.status_publik_klaim(nim, sesi_token, report_id) != "Penemu belum terhubung":
+                raise TidakBerwenang("Kontak laporan lama tidak tersedia.")
+            nomor = normalisasi_telepon(item.get("kontak", ""))
+            if not nomor:
+                raise KesalahanKTM("Nomor WhatsApp penemu tidak tersedia.")
+            pesan = (f"Halo, saya {akun.get('nama','')} dari TemuIn. Saya ingin mengonfirmasi "
+                     f"pengambilan barang {item.get('keyword','')} (ID {item['ID']}). "
+                     "Jika sudah diserahkan, saya akan lampirkan bukti di sini. Terima kasih.")
+            return "https://wa.me/" + nomor[1:] + "?" + urlencode({"text": pesan})
+
+    def path_bukti(self, nim, sesi_token, klaim_id):
+        with self.auth._kunci:
+            _, _, klaim, _, _, peran = self._siapkan_aksi(nim, sesi_token, klaim_id)
+            if peran not in ("penemu", "klaiman"):
+                raise TidakBerwenang("Bukti foto bersifat privat.")
+            nama = klaim.get("foto_bukti", "")
+            if not nama or os.path.basename(nama) != nama:
+                return None
+            path = os.path.join(self.folder_bukti, nama)
+            return path if os.path.isfile(path) else None
 
     def _siapkan_aksi(self, nim, sesi_token, klaim_id):
         """(akun, data_klaim, klaim, temuan, laporan, peran) untuk aksi pada satu klaim."""
@@ -391,7 +332,7 @@ class LayananKlaim:
         peran = self._peran(akun["account_id"], laporan)
         if akun.get("sengketa_nim"):
             peran = None  # akun dalam sengketa NIM dibekukan
-        if klaim["claimant_account_id"] == akun["account_id"]:
+        if klaim["claimant_account_id"] == akun["account_id"] and not akun.get("sengketa_nim"):
             peran = "klaiman"  # klaiman tidak pernah dianggap penemu/petugas klaimnya sendiri
         return akun, data, klaim, temuan, laporan, peran
 
@@ -402,97 +343,143 @@ class LayananKlaim:
             self._log(akun["account_id"], aksi, "klaim", klaim["id"],
                       f"{klaim['report_id']} {klaim['status']}")
 
-    def putuskan_klaim(self, nim, sesi_token, klaim_id, setuju: bool, alasan: str = "") -> None:
+    def putuskan_klaim(self, nim, sesi_token, klaim_id, setuju, alasan=""):
         with self.auth._kunci:
             akun, data, klaim, temuan, laporan, peran = self._siapkan_aksi(nim, sesi_token, klaim_id)
-            if peran not in ("penemu", "petugas"):
-                raise TidakBerwenang("Hanya penemu atau petugas penitipan yang dapat memutuskan klaim.")
-            if klaim["status"] != DIAJUKAN:
-                raise StatusTidakSesuai("Klaim ini sudah diputuskan.")
+            if peran != "penemu":
+                raise TidakBerwenang("Hanya penemu dapat menyetujui atau menolak.")
+            if klaim["status"] not in (DIAJUKAN, DISETUJUI):
+                raise StatusTidakSesuai("Permintaan sudah diputuskan.")
             if setuju:
-                lain = [k for k in data["klaim"].values()
-                        if k["report_id"] == klaim["report_id"] and k["id"] != klaim["id"]
-                        and k["status"] in STATUS_BERHASIL]
-                if lain or (laporan.get("status") or LAPORAN_AKTIF) != LAPORAN_AKTIF:
-                    raise StatusTidakSesuai("Barang ini sudah disetujui untuk klaim lain.")
-                self._transisi(klaim, DISETUJUI, akun["account_id"], alasan)
-                klaim["keputusan"] = {"oleh": akun["account_id"], "peran": peran, "waktu": sekarang_iso()}
-                laporan["status"] = LAPORAN_MENUNGGU
-                laporan["transaksi_id"] = klaim["id"]
-                aksi = "KLAIM_DISETUJUI"
+                if not klaim.get("klaiman_ambil") or not klaim.get("foto_bukti") or not self.path_bukti(nim,sesi_token,klaim_id):
+                    raise StatusTidakSesuai("Bukti foto pengambilan belum tersedia. Minta pengambil menarik dan mengajukan ulang.")
+                if (laporan.get("status") or LAPORAN_AKTIF) != LAPORAN_AKTIF:
+                    raise StatusTidakSesuai("Barang tidak lagi tersedia.")
+                self._transisi(klaim, SELESAI, akun["account_id"], "Penemu menyetujui bukti pengambilan")
+                klaim["diserahkan"] = {"oleh": akun["account_id"], "peran": "penemu", "waktu": sekarang_iso()}
+                laporan["status"] = LAPORAN_SELESAI; laporan["transaksi_id"] = klaim_id
+                for lain in data["klaim"].values():
+                    if lain["id"] != klaim_id and lain["report_id"] == klaim["report_id"] and lain["status"] == DIAJUKAN:
+                        self._transisi(lain, DITOLAK, akun["account_id"], "Barang sudah diambil pemilik lain")
+                aksi = "TRANSAKSI_SELESAI"
             else:
                 alasan = self._wajib_teks(alasan, MIN_ALASAN, "Alasan penolakan")
                 self._transisi(klaim, DITOLAK, akun["account_id"], alasan)
-                klaim["keputusan"] = {"oleh": akun["account_id"], "peran": peran,
-                                      "waktu": sekarang_iso(), "alasan": alasan}
-                aksi = "KLAIM_DITOLAK"
-            self._simpan_klaim_dan_laporan(akun, data, temuan, aksi, klaim)
-
-    def klaiman_sudah_mengambil(self, nim, sesi_token, klaim_id) -> None:
-        """Tombol klaiman 'Saya Sudah Mengambil Barang'. Tidak menutup laporan."""
-        with self.auth._kunci:
-            akun, data, klaim, temuan, _, peran = self._siapkan_aksi(nim, sesi_token, klaim_id)
-            if peran != "klaiman":
-                raise TidakBerwenang("Hanya pengaju klaim yang dapat menekan tombol ini.")
-            if klaim["status"] != DISETUJUI or klaim.get("klaiman_ambil"):
-                raise StatusTidakSesuai("Klaim belum siap diambil atau sudah dikonfirmasi.")
-            klaim["klaiman_ambil"] = sekarang_iso()
-            klaim["riwayat"].append({"waktu": klaim["klaiman_ambil"], "dari": DISETUJUI,
-                                     "ke": DISETUJUI, "oleh": akun["account_id"],
-                                     "catatan": "Klaiman menyatakan sudah mengambil barang"})
-            self._simpan_klaim_dan_laporan(akun, data, temuan, "KLAIMAN_KONFIRMASI_AMBIL", klaim)
-
-    def tandai_sudah_diambil(self, nim, sesi_token, klaim_id) -> None:
-        """'Tandai Sudah Diambil Pemilik' oleh penemu/petugas yang menyerahkan barang."""
-        with self.auth._kunci:
-            akun, data, klaim, temuan, laporan, peran = self._siapkan_aksi(nim, sesi_token, klaim_id)
-            if peran not in ("penemu", "petugas"):
-                raise TidakBerwenang("Hanya penemu atau petugas penitipan yang menyerahkan barang.")
-            if klaim["status"] != DISETUJUI:
-                raise StatusTidakSesuai("Klaim belum disetujui.")
-            if not klaim.get("klaiman_ambil"):
-                raise StatusTidakSesuai("Menunggu klaiman menekan 'Saya Sudah Mengambil Barang'.")
-            self._transisi(klaim, SELESAI, akun["account_id"], "Barang diserahkan")
-            klaim["diserahkan"] = {"oleh": akun["account_id"], "peran": peran, "waktu": sekarang_iso()}
-            laporan["status"] = LAPORAN_SELESAI
-            laporan["transaksi_id"] = klaim["id"]
-            for lain in data["klaim"].values():
-                if lain["report_id"] == klaim["report_id"] and lain["status"] == DIAJUKAN:
-                    self._transisi(lain, DITOLAK, akun["account_id"], "Barang sudah diambil pemilik lain")
-            self._simpan_klaim_dan_laporan(akun, data, temuan, "TRANSAKSI_SELESAI", klaim)
+                klaim["keputusan"] = {"oleh": akun["account_id"], "alasan": alasan, "waktu": sekarang_iso()}
+                if laporan.get("transaksi_id") == klaim_id and laporan.get("status") == LAPORAN_MENUNGGU:
+                    laporan["status"] = LAPORAN_AKTIF; laporan["transaksi_id"] = ""
+                aksi = "BUKTI_DITOLAK"
+            self._simpan_klaim_dan_laporan(akun,data,temuan,aksi,klaim)
 
     def ajukan_pembatalan(self, nim, sesi_token, klaim_id, alasan: str) -> None:
-        """'Ajukan Pembatalan Status Selesai' (klaiman, penemu, atau petugas)."""
+        """Ajukan pembatalan oleh salah satu pihak."""
         alasan = self._wajib_teks(alasan, MIN_ALASAN, "Alasan pembatalan")
         with self.auth._kunci:
-            akun, data, klaim, temuan, _, peran = self._siapkan_aksi(nim, sesi_token, klaim_id)
+            akun, data, klaim, temuan, laporan, peran = self._siapkan_aksi(nim, sesi_token, klaim_id)
             if peran is None:
                 raise TidakBerwenang("Anda tidak terlibat dalam transaksi ini.")
             if klaim["status"] != SELESAI:
                 raise StatusTidakSesuai("Hanya transaksi selesai yang dapat diajukan pembatalan.")
+            self._pastikan_laporan_tertahan(klaim, laporan)
+            lokasi = self._lokasi_kembali(klaim, laporan)
+            klaim.setdefault("lokasi_penitipan_awal", lokasi)
+            # Bukti lama tetap tersimpan dalam riwayat; tidak bisa dipakai ulang.
+            klaim.pop("foto_bukti_kembali", None)
             self._transisi(klaim, PEMBATALAN_DIAJUKAN, akun["account_id"], alasan)
             klaim["pembatalan"] = {"oleh": akun["account_id"], "alasan": alasan, "waktu": sekarang_iso()}
             self._simpan_klaim_dan_laporan(akun, data, temuan, "PEMBATALAN_DIAJUKAN", klaim)
 
+    @staticmethod
+    def _pastikan_laporan_tertahan(klaim, laporan):
+        if laporan.get("status") != LAPORAN_SELESAI or laporan.get("transaksi_id") != klaim["id"]:
+            raise StatusTidakSesuai("Laporan tidak terkait dengan transaksi selesai ini.")
+
+    @staticmethod
+    def _lokasi_kembali(klaim, laporan):
+        lokasi = klaim.get("lokasi_penitipan_awal") or laporan.get("loc_pick", "")
+        if not str(lokasi).strip() or str(lokasi).strip() == "-":
+            raise StatusTidakSesuai("Lokasi penitipan awal tidak tersedia. Periksa laporan asli.")
+        if lokasi != laporan.get("loc_pick"):
+            raise StatusTidakSesuai("Lokasi penitipan telah berubah. Periksa laporan asli.")
+        return lokasi
+
     def konfirmasi_pembatalan(self, nim, sesi_token, klaim_id) -> None:
-        """Penemu/petugas mengonfirmasi barang fisik sudah kembali; laporan dibuka lagi."""
+        """Persetujuan pembatalan saja, belum membuka kembali laporan."""
         with self.auth._kunci:
             akun, data, klaim, temuan, laporan, peran = self._siapkan_aksi(nim, sesi_token, klaim_id)
-            if peran not in ("penemu", "petugas"):
-                raise TidakBerwenang("Hanya penemu atau petugas yang dapat mengonfirmasi barang kembali.")
+            if peran not in ("penemu", "klaiman") or klaim.get("pembatalan", {}).get("oleh") == akun["account_id"]:
+                raise TidakBerwenang("Pembatalan hanya dapat dikonfirmasi oleh pihak lainnya.")
             if klaim["status"] != PEMBATALAN_DIAJUKAN:
                 raise StatusTidakSesuai("Tidak ada pengajuan pembatalan.")
-            self._transisi(klaim, DIBATALKAN, akun["account_id"], "Barang fisik sudah kembali")
-            laporan["status"] = LAPORAN_AKTIF
-            laporan["transaksi_id"] = ""
-            self._simpan_klaim_dan_laporan(akun, data, temuan, "TRANSAKSI_DIBUKA_KEMBALI", klaim)
+            self._pastikan_laporan_tertahan(klaim, laporan)
+            lokasi = self._lokasi_kembali(klaim, laporan)
+            klaim["lokasi_penitipan_awal"] = lokasi
+            klaim["pembatalan"]["lokasi_kembali"] = lokasi
+            klaim.pop("foto_bukti_kembali", None)
+            self._transisi(klaim, MENUNGGU_PENGEMBALIAN, akun["account_id"], "Pembatalan diterima; pengambil wajib mengembalikan barang ke " + lokasi)
+            self._simpan_klaim_dan_laporan(akun, data, temuan, "PEMBATALAN_DITERIMA", klaim)
+
+    def ajukan_bukti_pengembalian(self, nim, sesi_token, klaim_id, path_foto):
+        """Hanya pengambil mengunggah foto setelah barang dikembalikan."""
+        with self.auth._kunci:
+            akun, data, klaim, temuan, laporan, peran = self._siapkan_aksi(nim, sesi_token, klaim_id)
+            if peran != "klaiman":
+                raise TidakBerwenang("Hanya pengambil dapat mengirim bukti pengembalian.")
+            if klaim["status"] != MENUNGGU_PENGEMBALIAN:
+                raise StatusTidakSesuai("Transaksi belum menunggu bukti pengembalian.")
+            self._pastikan_laporan_tertahan(klaim, laporan)
+            lokasi = self._lokasi_kembali(klaim, laporan)
+            foto = proses_gambar_ktm(path_foto, self.folder_bukti_kembali)
+            klaim["foto_bukti_kembali"] = foto
+            klaim.setdefault("bukti_pengembalian_riwayat", []).append({"foto": foto, "lokasi": lokasi, "oleh": akun["account_id"], "waktu": sekarang_iso()})
+            self._transisi(klaim, BUKTI_PENGEMBALIAN_DIAJUKAN, akun["account_id"], "Bukti pengembalian diajukan di " + lokasi)
+            try:
+                self._simpan_klaim_dan_laporan(akun, data, temuan, "BUKTI_PENGEMBALIAN_DIAJUKAN", klaim)
+            except Exception:
+                try: os.remove(os.path.join(self.folder_bukti_kembali, foto))
+                except OSError: pass
+                raise
+
+    def path_bukti_pengembalian(self, nim, sesi_token, klaim_id):
+        with self.auth._kunci:
+            _, _, klaim, _, _, peran = self._siapkan_aksi(nim, sesi_token, klaim_id)
+            if peran not in ("penemu", "klaiman"):
+                raise TidakBerwenang("Bukti pengembalian bersifat privat.")
+            nama = klaim.get("foto_bukti_kembali", "")
+            if not nama or os.path.basename(nama) != nama:
+                return None
+            path = os.path.join(self.folder_bukti_kembali, nama)
+            return path if os.path.isfile(path) else None
+
+    def putuskan_pengembalian(self, nim, sesi_token, klaim_id, setuju, alasan=""):
+        with self.auth._kunci:
+            akun, data, klaim, temuan, laporan, peran = self._siapkan_aksi(nim, sesi_token, klaim_id)
+            if peran != "penemu":
+                raise TidakBerwenang("Hanya penemu dapat memutuskan bukti pengembalian.")
+            if klaim["status"] != BUKTI_PENGEMBALIAN_DIAJUKAN:
+                raise StatusTidakSesuai("Tidak ada bukti pengembalian yang menunggu konfirmasi.")
+            self._pastikan_laporan_tertahan(klaim, laporan)
+            lokasi = self._lokasi_kembali(klaim, laporan)
+            if setuju:
+                if not self.path_bukti_pengembalian(nim, sesi_token, klaim_id):
+                    raise StatusTidakSesuai("Foto bukti pengembalian tidak tersedia.")
+                self._transisi(klaim, DIBATALKAN, akun["account_id"], "Penemu menyetujui bukti pengembalian di " + lokasi)
+                laporan["status"] = LAPORAN_AKTIF
+                laporan["transaksi_id"] = ""
+                aksi = "TRANSAKSI_DIBUKA_KEMBALI"
+            else:
+                alasan = self._wajib_teks(alasan, MIN_ALASAN, "Alasan penolakan bukti")
+                self._transisi(klaim, MENUNGGU_PENGEMBALIAN, akun["account_id"], alasan)
+                klaim["alasan_bukti_kembali_ditolak"] = alasan
+                aksi = "BUKTI_PENGEMBALIAN_DITOLAK"
+            self._simpan_klaim_dan_laporan(akun, data, temuan, aksi, klaim)
 
     def tolak_pembatalan(self, nim, sesi_token, klaim_id, alasan: str) -> None:
         alasan = self._wajib_teks(alasan, MIN_ALASAN, "Alasan")
         with self.auth._kunci:
             akun, data, klaim, temuan, _, peran = self._siapkan_aksi(nim, sesi_token, klaim_id)
-            if peran not in ("penemu", "petugas"):
-                raise TidakBerwenang("Hanya penemu atau petugas yang dapat menolak pembatalan.")
+            if peran not in ("penemu", "klaiman") or klaim.get("pembatalan", {}).get("oleh") == akun["account_id"]:
+                raise TidakBerwenang("Pembatalan hanya dapat ditolak oleh pihak lainnya.")
             if klaim["status"] != PEMBATALAN_DIAJUKAN:
                 raise StatusTidakSesuai("Tidak ada pengajuan pembatalan.")
             self._transisi(klaim, SELESAI, akun["account_id"], alasan)
@@ -512,15 +499,22 @@ class LayananKlaim:
             "alasan": (klaim.get("keputusan") or {}).get("alasan", ""),
             "pembatalan": (klaim.get("pembatalan") or {}).get("alasan", ""),
             "riwayat": [dict(r) for r in klaim["riwayat"]],
+            "foto_bukti": bool(klaim.get("foto_bukti")),
+            "foto_bukti_kembali": bool(klaim.get("foto_bukti_kembali")),
+            "lokasi_kembali": klaim.get("lokasi_penitipan_awal") or (laporan or {}).get("loc_pick", ""),
+            "alasan_bukti_kembali_ditolak": klaim.get("alasan_bukti_kembali_ditolak", ""),
+            "pengaju_pembatalan": (klaim.get("pembatalan") or {}).get("oleh", ""),
         }
-        if peran in ("penemu", "petugas", "klaiman"):
-            hasil["bukti"] = klaim["bukti"]
-        if peran in ("penemu", "petugas"):
+        if peran in ("penemu", "klaiman"):
+            hasil["bukti"] = klaim.get("bukti", "")
+        if peran == "penemu":
             nim_k, akun_k = self._akun_by_id(klaim["claimant_account_id"])
             hasil["klaiman"] = (f"{akun_k.get('nama', '-')} | NIM {nim_k} | {akun_k.get('kontak', '-')}"
                                 if akun_k else "Akun klaiman sudah tidak aktif")
-        if peran == "klaiman" and klaim["status"] in STATUS_BERHASIL:
+        if peran == "klaiman":
             hasil["ambil_di"] = (laporan or {}).get("loc_pick", "-")
+            nim_p, akun_p = self._akun_by_id((laporan or {}).get("owner_account_id", ""))
+            hasil["penemu"] = f"{akun_p.get('nama','-')} | NIM {nim_p}" if akun_p else "Penemu tidak tersedia"
         return hasil
 
     def ringkasan_saya(self, nim: str, sesi_token: str) -> dict:
@@ -544,15 +538,18 @@ class LayananKlaim:
             if peran is None:
                 continue
             ringkas = self._ringkas_klaim(klaim, lap, peran)
+            ringkas["boleh_putus_pembatalan"] = ringkas["pengaju_pembatalan"] != saya
             st = klaim["status"]
-            if peran == "klaiman":
-                hasil["klaim_saya"].append(ringkas)
-            elif st == DIAJUKAN:
-                hasil["perlu_persetujuan"].append(ringkas)
-            if st in (DISETUJUI, PEMBATALAN_DIAJUKAN):
-                hasil["pengambilan"].append(ringkas)
-            if st in (SELESAI, PEMBATALAN_DIAJUKAN, DIBATALKAN):
-                hasil["riwayat"].append(ringkas)
+            # Setiap transaksi berada tepat di satu tab per akun.
+            if st in (DIAJUKAN, DISETUJUI):
+                kunci = "klaim_saya" if peran == "klaiman" else "perlu_persetujuan"
+            elif st in STATUS_PEMBATALAN:
+                kunci = "pengambilan"
+            elif st in (SELESAI, DIBATALKAN, DITOLAK):
+                kunci = "riwayat"
+            else:
+                continue
+            hasil[kunci].append(ringkas)
         return hasil
 
     def status_publik_klaim(self, nim: str, sesi_token: str, report_id: str) -> str:
@@ -562,7 +559,7 @@ class LayananKlaim:
         except Exception:
             return "Sesi berakhir."
         if not boleh_klaim_barang(akun):
-            return "Klaim butuh KTM terverifikasi."
+            return "Akun tidak dapat melakukan transaksi."
         try:
             item = self._cari_laporan(self._baca_laporan("Temuan"), report_id)
         except (KesalahanKTM, KesalahanData):
@@ -572,4 +569,10 @@ class LayananKlaim:
             return "Ini laporan Anda."
         if (item.get("status") or LAPORAN_AKTIF) != LAPORAN_AKTIF:
             return "Barang sedang diproses."
+        _, finder = self._akun_by_id(item.get("owner_account_id") or "__tidak_ada__")
+        if not finder:
+            return "Penemu belum terhubung"
+        for k in self._baca_klaim()["klaim"].values():
+            if k["report_id"] == item["ID"] and k["claimant_account_id"] == akun["account_id"] and k["status"] in (DIAJUKAN,) + STATUS_BERHASIL:
+                return "Permintaan sudah diajukan."
         return ""
