@@ -7,6 +7,7 @@ import uuid
 from datetime import datetime
 
 import pygame
+from PIL import Image
 
 from temuin_login import (
     ABU_BORDER,
@@ -455,24 +456,46 @@ def cari_gambar_item(item, tipe):
     return indeks.get(id_item)
 
 
+
 def muat_gambar(path):
-    """Memuat gambar dari path penuh (di-cache). Mengembalikan Surface atau None."""
+    """Memuat gambar menggunakan Pillow, lalu mengubahnya menjadi Pygame Surface."""
     if not path:
         return None
+
     if path in _CACHE_ASLI:
         return _CACHE_ASLI[path]
+
     surf = None
+
     try:
-        surf = pygame.image.load(path).convert_alpha()
+        with Image.open(path) as image:
+            image = image.convert("RGBA")
+
+            surf = pygame.image.frombytes(
+                image.tobytes(),
+                image.size,
+                "RGBA"
+            )
+
         terbesar = max(surf.get_size())
-        if terbesar > 1400:  # batasi resolusi agar hemat memori
+
+        if terbesar > 1400:
             k = 1400 / terbesar
             surf = pygame.transform.smoothscale(
-                surf, (max(1, int(surf.get_width() * k)), max(1, int(surf.get_height() * k))))
-    except Exception:
+                surf,
+                (
+                    max(1, int(surf.get_width() * k)),
+                    max(1, int(surf.get_height() * k))
+                )
+            )
+
+    except Exception as e:
+        print(f"Gagal memuat gambar {path}: {e}")
         surf = None
+
     _CACHE_ASLI[path] = surf
     return surf
+
 
 
 def gambar_skala_fit(path, surf, w, h):
