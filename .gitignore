@@ -1,7 +1,36 @@
 venv/
+.venv/
+__pycache__/
+*.py[cod]
+
+# Data akun/konfigurasi lokal tidak boleh masuk Git.
 *.json
 *.csv
+!assets/map_coordinates.json
+
+# Gambar laporan lama tetap dipertahankan seperti aturan sebelumnya.
 gambar_pelaporan/*
 gambar_pengaduan/*
 !gambar_pelaporan/.gitkeep
 !gambar_pengaduan/.gitkeep
+
+# Data demo sintetis (dibuat oleh temuin_demo.py).
+demo_data/
+
+# Data privat dan runtime.
+private/
+runtime/
+ktm_uploads/
+backups/
+otp.json
+security_state.json
+logs/
+*.log
+*.tmp
+*.tmp-*
+*.bak
+
+# Kredensial environment.
+.env
+.env.*
+!.env.example
