@@ -309,6 +309,23 @@ class LayananKlaim:
                      "Jika sudah diserahkan, saya akan lampirkan bukti di sini. Terima kasih.")
             return "https://wa.me/" + nomor[1:] + "?" + urlencode({"text": pesan})
 
+    def tautan_whatsapp_aduan(self, nim, sesi_token, report_id):
+        """Penemu menghubungi pemilik barang hilang; tidak mengubah status."""
+        with self.auth._kunci:
+            akun = self._aktor(nim, sesi_token)
+            item = self._cari_laporan(self._baca_laporan("Aduan"), report_id)
+            if item.get("owner_account_id") == akun["account_id"] or item.get("nim") == akun["nim"]:
+                raise TidakBerwenang("Ini laporan Anda.")
+            if (item.get("status") or LAPORAN_AKTIF) != LAPORAN_AKTIF:
+                raise StatusTidakSesuai("Aduan sudah selesai.")
+            _, pemilik = self._akun_by_id(item.get("owner_account_id") or "__tidak_ada__")
+            nomor = normalisasi_telepon(str((pemilik or item).get("kontak") or ""))
+            if not nomor:
+                raise KesalahanKTM("Nomor WhatsApp pemilik tidak tersedia.")
+            pesan = (f"Halo, saya {akun.get('nama','')} dari TemuIn. Sepertinya saya menemukan "
+                     f"{item.get('keyword','')} milikmu (ID {item['ID']}). Bisa sebutkan ciri khususnya?")
+            return "https://wa.me/" + nomor[1:] + "?" + urlencode({"text": pesan})
+
     def path_bukti(self, nim, sesi_token, klaim_id):
         with self.auth._kunci:
             _, _, klaim, _, _, peran = self._siapkan_aksi(nim, sesi_token, klaim_id)

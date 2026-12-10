@@ -29,6 +29,7 @@ LAMA_KUNCI_LOGIN = 300  # detik
 MASA_BERLAKU_SESI = 1800  # 30 menit
 
 PESAN_KREDENSIAL = "NIM atau password salah."
+PESAN_BELUM_TERDAFTAR = "Akun belum terdaftar. Silakan register terlebih dahulu."
 STATUS_KTM_BAWAAN = "UNVERIFIED"
 STATUS_KTM_VALID = {"UNVERIFIED", "PENDING", "VERIFIED", "REJECTED"}
 
@@ -78,6 +79,10 @@ class AkunTerkunci(KesalahanAuth):
 
 class AkunTidakDitemukan(KesalahanAuth):
     """Akun tidak ditemukan pada operasi yang sudah terautentikasi."""
+
+
+class AkunBelumTerdaftar(KesalahanAuth):
+    """NIM valid tetapi belum ada di akun.json saat login; arahkan ke register."""
 
 
 
@@ -323,9 +328,13 @@ class LayananAuth:
 
             data = self._muat()
             akun = data.get(nim)
+            if akun is None:
+                # NIM belum terdaftar: arahkan ke register. Tidak dihitung
+                # sebagai percobaan gagal (dan tidak menulis security_state).
+                raise AkunBelumTerdaftar(PESAN_BELUM_TERDAFTAR)
             if not isinstance(akun, dict) or akun.get("role") == "admin":
-                # Tetap lakukan PBKDF2 agar waktu respons tidak membocorkan
-                # apakah NIM terdaftar.
+                # Entri rusak / akun admin lama: tetap kredensial salah,
+                # dengan PBKDF2 dummy agar waktu respons seragam.
                 hmac.compare_digest(
                     _HASH_DUMMY, hash_password(password, _SALT_DUMMY)
                 )
