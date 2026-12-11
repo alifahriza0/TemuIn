@@ -172,6 +172,20 @@ def umur_hari(teks_waktu):
     return None
 
 
+def baca_waktu_kejadian(teks):
+    """Isian waktu hilang/ditemukan; kosong = sekarang, None = tidak valid."""
+    teks = " ".join((teks or "").replace(":", ".").split())
+    if not teks:
+        return datetime.now().strftime("%d/%m/%y %H.%M")
+    for fmt in ("%d/%m/%y %H.%M", "%d/%m/%Y %H.%M", "%d/%m/%y", "%d/%m/%Y"):
+        try:
+            waktu = datetime.strptime(teks, fmt)
+        except ValueError:
+            continue
+        return waktu.strftime("%d/%m/%y %H.%M") if waktu <= datetime.now() else None
+    return None
+
+
 def lolos_waktu(item, rentang_hari):
     """rentang_hari 0 = semua waktu. Data dengan waktu tak terbaca tetap ditampilkan."""
     if rentang_hari <= 0:
@@ -193,7 +207,9 @@ def status_laporan(tipe, item, temuan_aktif):
         return "Siap diambil", ORANYE_FILTER
     if tipe == "Aduan":
         z = deteksi_zona_dari_teks(item.get("lokasi", ""))
-        total, _ = hitung_kecocokan(item.get("kategori"), z, temuan_aktif, "loc_found")
+        kata = set(item.get("keyword", "").lower().split())
+        mirip = [t for t in temuan_aktif if kata & set(t.get("keyword", "").lower().split())]
+        total, _ = hitung_kecocokan(item.get("kategori"), z, mirip, "loc_found")
         if total:
             return "Ada kecocokan", ORANYE_FILTER
         return "Masih dicari", ABU_TEKS
@@ -1117,6 +1133,7 @@ def jalankan_main_menu(layar, nama_user, nim_user, layar_penuh=False, sesi_token
     inp_form_kw = FieldTeks("Keyword Barang", "Contoh: Laptop Lenovo / Tumbler Biru")
     inp_form_desc = FieldTeks("Deskripsi Singkat", "Ciri-ciri warna, merek, kondisi...")
     inp_form_lok = FieldTeks("Detail Lokasi (Ruang/Gedung)", "Contoh: GKU 2 Lt 3 / Lab Terpadu")
+    inp_form_waktu = FieldTeks("Waktu Kejadian", "tgl/bln/thn jam.mnt", maks=16)
     form_kat_idx = 0
     form_zona_idx = ZONA_PETA.index(lokasi_by_id("GKU 1"))
 
@@ -1381,6 +1398,7 @@ def jalankan_main_menu(layar, nama_user, nim_user, layar_penuh=False, sesi_token
                 inp_form_kw.handle_event(event)
                 inp_form_desc.handle_event(event)
                 inp_form_lok.handle_event(event)
+                inp_form_waktu.handle_event(event)
             elif mode == "KLAIM":
                 inp_bukti.handle_event(event)
             elif mode == "SAYA":
@@ -2108,7 +2126,9 @@ def jalankan_main_menu(layar, nama_user, nim_user, layar_penuh=False, sesi_token
             dd_zona.rect = pygame.Rect(ox + w_kat + gap_dd, fy, ow - w_kat - gap_dd, g(34))
             dd_kat.hitung_list(s, rect_opsi.right - g(12), 170)
             dd_zona.hitung_list(s, rect_opsi.right - g(12), 290)
-            inp_form_kw.rect = pygame.Rect(ox, fy + g(56), ow, g(34))
+            w_waktu = int(ow * 0.36)
+            inp_form_kw.rect = pygame.Rect(ox, fy + g(56), ow - w_waktu - gap_dd, g(34))
+            inp_form_waktu.rect = pygame.Rect(ox + ow - w_waktu, fy + g(56), w_waktu, g(34))
             inp_form_desc.rect = pygame.Rect(ox, fy + g(112), ow, g(34))
             inp_form_lok.rect = pygame.Rect(ox, fy + g(168), ow, g(34))
             daftar_dd = [dd_kat, dd_zona]
@@ -2164,6 +2184,7 @@ def jalankan_main_menu(layar, nama_user, nim_user, layar_penuh=False, sesi_token
             inp_form_kw.draw(layar, s)
             inp_form_desc.draw(layar, s)
             inp_form_lok.draw(layar, s)
+            inp_form_waktu.draw(layar, s)
 
             # ---- Foto barang (opsional): dialog file atau seret file ke jendela ----
             layar.blit(font(13 * s, True).render("Foto Barang (opsional)", True, HITAM), (ox, fy_foto - g(19)))
@@ -2203,8 +2224,12 @@ def jalankan_main_menu(layar, nama_user, nim_user, layar_penuh=False, sesi_token
                     pesan_notif = error_izin
                     warna_notif = MERAH
                     hasil_cocok = None
+                elif not baca_waktu_kejadian(inp_form_waktu.text):
+                    pesan_notif = "Waktu: tgl/bln/thn jam.mnt, tidak boleh di masa depan."
+                    warna_notif = MERAH
+                    hasil_cocok = None
                 elif inp_form_kw.text.strip():
-                    waktu_skrg = datetime.now().strftime("%d/%m/%y %H.%M")
+                    waktu_kejadian = baca_waktu_kejadian(inp_form_waktu.text)
                     # Pakai nama zona (bukan kode angka) agar lokasi selalu terdeteksi ke zona yang benar
                     lok_gabung = f"{ZONA_PETA[form_zona_idx]['nama']} - {inp_form_lok.text.strip()}".strip(" -")
                     tipe_baru = "Temuan" if mode == "LAPOR" else "Aduan"
@@ -2213,7 +2238,7 @@ def jalankan_main_menu(layar, nama_user, nim_user, layar_penuh=False, sesi_token
                         "kategori": KATEGORI_LIST[form_kat_idx],
                         "keyword": inp_form_kw.text.strip(),
                         "deskripsi": inp_form_desc.text.strip() or "-",
-                        "waktu": waktu_skrg,
+                        "waktu": waktu_kejadian,
                         "ekstensi_foto": os.path.splitext(foto_pending_path or ".jpg")[1],
                     }
                     if mode == "LAPOR":
@@ -2252,6 +2277,7 @@ def jalankan_main_menu(layar, nama_user, nim_user, layar_penuh=False, sesi_token
 
                     inp_form_kw.text = ""
                     inp_form_desc.text = ""
+                    inp_form_waktu.text = ""
                 else:
                     pesan_notif = "Keyword barang wajib diisi."
                     warna_notif = MERAH
@@ -2717,19 +2743,35 @@ def jalankan_main_menu(layar, nama_user, nim_user, layar_penuh=False, sesi_token
                 f"Lokasi : {lok_brg}",
                 (f"Ambil di : {item_terpilih.get('loc_pick') or '-'}" if tipe_item_terpilih == "Temuan"
                  else f"Waktu  : {item_terpilih.get('waktu', '-')}"),
+                *([f"Ditemukan: {item_terpilih.get('waktu', '-')}"] if tipe_item_terpilih == "Temuan" else []),
                 f"Pelapor : {nama_depan(item_terpilih.get('nama_lengkap'))} "
                 f"({samarkan_nim(item_terpilih.get('nim'))})",
             ]
 
             # Tombol klaim: hanya untuk barang temuan aktif di halaman Browse.
             tampil_klaim = (mode == "BROWSE" and tipe_item_terpilih == "Temuan" and masih_aktif(item_terpilih))
-            ruang_detail = gh - g(52) - (g(51) if tampil_klaim else g(6))
+            tampil_aduan = mode == "BROWSE" and tipe_item_terpilih == "Aduan" and masih_aktif(item_terpilih)
+            ruang_detail = gh - g(52) - (g(51) if tampil_klaim or tampil_aduan else g(6))
             maks_detail = max(1, ruang_detail // g(18))
             for idx_d, txt_d in enumerate(baris_detail[:maks_detail]):
                 layar.blit(f_dt.render(potong_teks(txt_d, f_dt, dw), True, HITAM),
                            (dx, gy + g(52) + idx_d * g(18)))
 
-            if tampil_klaim:
+            if tampil_aduan:
+                btn_temu = pygame.Rect(dx, gy + gh - g(30), dw, g(30))
+                gambar_tombol(layar, btn_temu, "Saya Menemukan Ini (WA)", HIJAU, s, True,
+                              btn_temu.collidepoint(mouse_pos))
+                if klik_kiri and btn_temu.collidepoint(pos_klik):
+                    try:
+                        url = klaim_srv().tautan_whatsapp_aduan(nim_user, sesi_token, item_terpilih["ID"])
+                        if not webbrowser.open(url):
+                            pesan_notif, warna_notif = "Browser tidak dapat dibuka.", MERAH
+                    except (KesalahanAuth, KesalahanData, OSError, ValueError) as error:
+                        pesan_notif, warna_notif = str(error), MERAH
+                if pesan_notif:
+                    layar.blit(font(10 * s).render(potong_teks(pesan_notif, font(10 * s), dw), True, warna_notif),
+                               (dx, btn_temu.y - g(13)))
+            elif tampil_klaim:
                 if cek_klaim[0] != item_terpilih.get("ID"):
                     try:
                         cek_klaim = (item_terpilih.get("ID"),

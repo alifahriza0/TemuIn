@@ -8,7 +8,9 @@ Tidak ada konfigurasi SMTP, email, OTP, mode demo, akun admin atau petugas khusu
 
 **Lupa password (prototipe lokal):** klik Lupa password? pada login. Isi NIM, nama lengkap, nomor WhatsApp terdaftar (input angka setelah +62, contoh 81729378277), password baru (minimal 8 karakter) dan konfirmasi. Kapital dan spasi berlebih pada nama diabaikan; nomor Indonesia dinormalisasi. Lima percobaan data salah mengunci reset selama lima menit, termasuk setelah restart. Password baru di-hash dengan salt baru; sesi dalam proses yang sama dicabut. Akun, KTM, laporan dan riwayat tetap. Akun lama tanpa nomor/nama valid tidak dapat memakai fitur ini.
 
-**Batas keamanan:** orang lain yang mengetahui ketiga data tersebut dapat mengambil alih akun. Nomor telepon tidak diverifikasi kepemilikannya. Pembatasan percobaan tidak menghilangkan risiko ini. Jangan gunakan metode ini pada layanan publik atau data sensitif; gunakan pemulihan terverifikasi untuk produksi.
+**Login:** NIM yang belum ada di `akun.json` menampilkan "Akun belum terdaftar. Silakan register terlebih dahulu." dan tidak dihitung sebagai percobaan gagal. NIM terdaftar dengan password salah tetap "NIM atau password salah." dan terkunci 5 menit setelah 5 kali gagal.
+
+**Batas keamanan:** kode yang hilang tidak bisa dibuat ulang. Nomor telepon tidak diverifikasi kepemilikannya.
 
 ## Alur
 
