@@ -557,12 +557,13 @@ def overlap_label(mask_label, kamera, rect_layar):
         _CACHE_MASK_RECT[kunci] = kotak
     return mask_label.overlap_area(kotak, (int(x0), int(y0)))
 
-
+#s=ukuran jendela
 def gambar_pill(layar, rect, nt, na, s, hover=False, selected=False, arah="bawah"):
     """Marker bangunan: pill putih dengan ikon + angka per kategori, pemisah tipis, dan penunjuk."""
     f = font(max(10, int(12 * s)), True)
     pad, r_ikon, celah, sekat = int(7 * s), int(8 * s), int(5 * s), int(10 * s)
     rad = rect.h // 2
+    #SRCALPHA= biar ada bayangan. R,G,B,A(transparansi)
     bayang = pygame.Surface((rect.w + 10, rect.h + 12), pygame.SRCALPHA)
     pygame.draw.rect(bayang, (6, 8, 36, 95), (5, 6, rect.w, rect.h), border_radius=rad)
     layar.blit(bayang, (rect.x - 5, rect.y - 3))
@@ -1047,7 +1048,11 @@ def jalankan_main_menu(layar, nama_user, nim_user, layar_penuh=False, sesi_token
     dd_kat = Dropdown("Kategori", KATEGORI_LIST)
     dd_zona = Dropdown("Lokasi (klik peta)", [z["nama"] + ("" if z["bangunan"] else " *") for z in ZONA_PETA])
     opsi_titip = [lokasi_by_id(i) for i in LOKASI_PENITIPAN_BARU]
-    dd_titip = Dropdown("Dititipkan di", [f"{z['nama']} ({z['penyimpan']})" for z in opsi_titip])
+    dd_titip = Dropdown("Dititipkan di", [
+        f"{z['nama']} ({z['penyimpan']})"
+        if z.get("penyimpan") else z["nama"]
+        for z in opsi_titip
+    ])
     form_titip_idx = 1  # default Sekretariat Ditsama (sama seperti versi sebelumnya)
     foto_pending_path = None  # foto yang dipilih di form (belum disimpan)
     foto_besar_path = None    # foto yang sedang diperbesar (lightbox)
@@ -2787,6 +2792,7 @@ def jalankan_main_menu(layar, nama_user, nim_user, layar_penuh=False, sesi_token
                               (bisa_klaim or bisa_hubungi) and btn_klaim.collidepoint(mouse_pos))
                 if klik_kiri and bisa_hubungi and btn_klaim.collidepoint(pos_klik):
                     try:
+                        #ini penting bwat gweh
                         url = klaim_srv().tautan_whatsapp_lama(nim_user, sesi_token, item_terpilih["ID"])
                         if not webbrowser.open(url):
                             pesan_notif, warna_notif = "Browser tidak dapat dibuka.", MERAH
