@@ -292,8 +292,11 @@ class LayananKlaim:
                 pesan = (f"Halo, saya {akun.get('nama','')} dari TemuIn. Barang {laporan.get('keyword','')} "
                          f"(ID {laporan['ID']}) sudah saya kembalikan ke {self._lokasi_kembali(klaim, laporan)}. "
                          "Mohon periksa bukti pengembalian di TemuIn. Terima kasih.")
+                #? penanda awal query 
+                #urlencode itu buat query (key=value) memasukkan pesan klo ada & jd aman (tdk disalahartikan sbg pemisah parameter URL, )
             return "https://wa.me/" + nomor[1:] + "?" + urlencode({"text": pesan})
 
+    #kalo misal blm ada akun tp dh ada whatsapp (ini janggal sih emng)
     def tautan_whatsapp_lama(self, nim, sesi_token, report_id):
         """Kontak laporan lama saja; tidak mencatat klaim atau mengubah status."""
         with self.auth._kunci:

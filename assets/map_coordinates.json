@@ -1,8 +1,11 @@
+
 {
+  "_comment_canvas": "Harus sesuai ukuran campus_map.png",
   "canvas": {
     "width": 1800,
     "height": 960
   },
+  "_comment_coordinate": "Satuan koordinat piksel; (0,0) di pojok kiri atas; tiap titik adalah koordinat pusat bangunan",
   "coordinate_system": "pixels, origin top-left; each marker is the centre of its building block",
   "markers": {
     "A": {
@@ -10,6 +13,7 @@
       "x": 944,
       "y": 541,
       "note": "One physical location with two logical pickup options: GKU 1 and Sekretariat Ditsama.",
+      "_comment_pickup": "Array berisi 2 object, yaitu dua lokasi logis dalam satu bangunan fisik",
       "pickup_options": [
         {
           "id": "gku1",
@@ -25,9 +29,19 @@
       "hitbox": {
         "shape": "rotated_rect",
         "source": "campus_map.svg rect#building-A",
+        "_comment_dimension": "Sebelum rotasi: x kiri = 944 - 88/2 = 900; y atas = 541 - 102/2 = 490",
         "width": 88.0,
         "height": 102.0,
+        "_comment_rotation": "Rotasi negatif berarti berlawanan arah jarum jam dalam sistem koordinat SVG dengan sumbu y ke bawah",
         "rotation_deg": -25.0,
+        "_comment_polygon": "Urutan titik adalah P1 kiri atas, P2 kanan atas, P3 kanan bawah, P4 kiri bawah, berdasarkan posisi sebelum rotasi",
+        "_comment_formula_x": "x' = pusat_x + dx*cos(theta) - dy*sin(theta)",
+        "_comment_formula_y": "y' = pusat_y + dx*sin(theta) + dy*cos(theta)",
+        "_comment_dx_dy": "dx dan dy adalah selisih koordinat titik terhadap pusat bangunan sebelum rotasi",
+        "_comment_P1": "P1: dx = -44, dy = -51",
+        "_comment_P2": "P2: dx = 44, dy = -51",
+        "_comment_P3": "P3: dx = 44, dy = 51",
+        "_comment_P4": "P4: dx = -44, dy = 51",
         "polygon": [
           [
             882.57,
@@ -199,5 +213,6 @@
       }
     }
   },
+  "_comment_corner": "Corner diurutkan dari kiri atas, kanan atas, kanan bawah, kiri bawah sebelum rotasi",
   "hitbox_note": "hitbox = rectangle from campus_map.svg rotated by rotation_deg around the marker centre (SVG rotate, y axis down); polygon corners: top-left, top-right, bottom-right, bottom-left"
 }

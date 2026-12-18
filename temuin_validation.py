@@ -84,6 +84,15 @@ def normalisasi_telepon(kontak: str) -> str | None:
     if not isinstance(kontak, str):
         return None
 
+    """
+    re.sub()	Mengganti karakter yang cocok
+    ""	Menggantinya dengan string kosong
+    strip() untuk hilangin 
+    \s	Whitespace, termasuk spasi
+    \-	Tanda hubung
+    ( )	Tanda kurung
+    .	Titik
+    """
     bersih = re.sub(r"[\s\-().]", "", kontak.strip())
     if not bersih:
         return None
